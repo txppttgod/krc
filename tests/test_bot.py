@@ -1062,6 +1062,20 @@ c = tap(2, f"sa:{st19}:daygo"); s19 = S()["stages"][st19]
 check("day opened by button", s19["dayn"] == 1 and bot.mget(s19, "U2-1")["open"])
 c = tap(2, f"sa:{st19}:days"); check("opened day cannot be removed", f"sa:{st19}:dayrm:0" not in btns(c) and f"sa:{st19}:daygo" not in btns(c))
 run_all(st19); check("button-opened stage finishes", S()["stages"][st19]["state"] == "done")
+# ---------- судья по нику пилота или ID, лишние дни сливаются с первым ----------
+check("judge found by pilot nick", bot.user_by_un("Rookie170") == 170 and bot.user_by_un("rookie170") == 170)
+check("judge found by id", bot.user_by_un("171") == 171 and bot.user_by_un("@user11") == 11 and bot.user_by_un("nobody_x") is None)
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:test"); tap(2, "sd:jn"); tap(2, "sd:ok"); st20 = max(S()["stages"], key=int)
+tap(2, f"sj:{st20}:add"); dm(2, "Rookie170"); check("judge added by pilot nick", 170 in S()["stages"][st20]["judges"])
+calls.clear(); tap(2, f"sa:{st20}:open")
+check("test stage does not message every pilot", not any("Открыта регистрация" in q.get("text", "") for m, q in calls))
+for i in range(101, 105):
+    tap(i, f"rg:{st20}")
+for t_ in (16, 2):
+    tap(2, f"sa:{st20}:dayadd"); tap(2, f"sa:{st20}:daytop:{t_}"); dm(2, "30.12 19:00")
+calls.clear(); tap(2, f"sa:{st20}:close"); tap(2, f"sa:{st20}:br"); s20 = S()["stages"][st20]
+check("oversized day merged into day 1", [x["top"] for x in s20["days"]] == [2] and bot.mget(s20, "U1-1")["open"]
+      and any("объединён с первым днём" in q.get("text", "") for m, q in calls))
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)

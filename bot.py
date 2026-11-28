@@ -190,8 +190,16 @@ def user(uid):
 
 
 def user_by_un(text):
+    # @ник в Телеграме; если такого нет — ник пилота в чемпионате или числовой ID (/myid)
     un = (text or "").strip().lstrip("@").lower()
-    return next((int(k) for k, v in S["users"].items() if un and v.get("un") == un), None)
+    if not un:
+        return None
+    x = next((int(k) for k, v in S["users"].items() if v.get("un") == un), None)
+    if x is None and un.isdigit() and un in S["users"]:
+        x = int(un)
+    if x is None:
+        x = next((int(k) for k, p in S["pilots"].items() if p["nick"].lower() == un), None)
+    return x
 
 
 def is_owner(uid):
@@ -661,6 +669,11 @@ def build_bracket(st, seeds):
     slots = [seeds[i - 1] if i <= n else None for i in seed_order(size)]
     de = bool(st["de"]) and size >= 4
     st.update(matches=[], seeds=seeds, bsize=size, de_on=de)
+    big = [x for x in st.get("days") or [] if x["top"] >= size]
+    if big:  # пилотов меньше, чем планировали: такие дни сливаются с первым
+        st["days"] = [x for x in st["days"] if x["top"] < size]
+        orgs_dm(f"📆 {st['title']}: сетка вышла на {size} — " + ", ".join(f"день с раунда {top_name(x['top'])}" for x in big)
+                + " совпал с началом сетки и объединён с первым днём." + (("\n\n" + days_text(st)) if st["days"] else ""))
     W = lambda m: {"m": m["id"], "t": "w"}
     L = lambda m: {"m": m["id"], "t": "l"}
     up = [[new_match(st, f"U1-{i + 1}", {"p": slots[2 * i]}, {"p": slots[2 * i + 1]}, round_name(size, de))
@@ -2158,7 +2171,7 @@ def on_text(msg, uid, aw, text):
         x = user_by_un(text)
         if not x:
             u["aw"] = aw
-            return send(uid, "Не нашёл. Судья должен сначала открыть бота. Напиши @ник:")
+            return send(uid, "Не нашёл. Судья должен сначала открыть бота. Напиши @ник, ник пилота или ID:")
         if x not in S["djudges"]:
             S["djudges"].append(x)
             send(x, "⚔️ Тебя назначили судьёй рейтинговых дуэлей. Заезды будут приходить сюда.")
@@ -2282,7 +2295,7 @@ def on_text(msg, uid, aw, text):
         if not st:
             return
         if not target:
-            return send(uid, "Не нашёл. Судья должен сначала открыть бота и нажать Start.")
+            return send(uid, "Не нашёл. Судья должен сначала открыть бота и нажать Start. Подойдёт @ник в Телеграме, ник пилота или ID из /myid.")
         if target not in st["judges"]:
             st["judges"].append(target)
             send(target, f"👨‍⚖️ Тебя назначили судьёй: {st['title']}. Заезды будут приходить сюда, в личку."
@@ -2838,7 +2851,7 @@ def org_cb(cq, uid, p):
         if len(p) > 2 and p[2] == "add":
             u["aw"] = f"judge_add:{st['id']}"
             answer(cq)
-            return send(uid, "Напиши @ник судьи в Телеграме (он должен уже открыть бота):")
+            return send(uid, "Напиши @ник судьи в Телеграме — или его ник пилота, или ID из /myid (он должен уже открыть бота):")
         if len(p) > 3 and p[2] == "rm":
             j = int(p[3])
             if j in st["judges"]:
@@ -2873,7 +2886,7 @@ def org_cb(cq, uid, p):
         answer(cq)
         if p[1] == "add":
             u["aw"] = "org_add"
-            return send(uid, "Напиши @ник нового организатора (он должен уже открыть бота):")
+            return send(uid, "Напиши @ник нового организатора — или его ник пилота, или ID из /myid (он должен уже открыть бота):")
         if p[1] == "rm":
             x = int(p[2])
             if x in S["orgs"]:
@@ -2923,7 +2936,7 @@ def org_cb(cq, uid, p):
                     send(x, f"⚔️ Организаторы отменили {d['title']}.")
         if len(p) > 1 and p[1] == "add":
             u["aw"] = "dj_add"
-            return send(uid, "Напиши @ник судьи дуэлей:")
+            return send(uid, "Напиши @ник судьи дуэлей — или его ник пилота, или ID из /myid (он должен уже открыть бота):")
         if len(p) > 2 and p[1] == "rm" and int(p[2]) in S["djudges"]:
             S["djudges"].remove(int(p[2]))
         act = [d for d in S["duels"].values() if d["state"] in ("ask", "run")]
@@ -3064,7 +3077,7 @@ def stage_action(cq, uid, st, act, extra):
     if act == "open" and s == "draft":
         st["state"] = "reg"
         log(uid, f"{st['title']}: открыта регистрация")
-        for x in list(S["pilots"]):
+        for x in ([] if st.get("test") else list(S["pilots"])):
             send(int(x), f"🏁 Открыта регистрация: {st['title']}" + (f" · {st['date']}" if st.get("date") else "")
                  + f"\nТоп-{st['size']}, {'с квалификацией' if st['qual'] else 'без квалификации'}.",
                  kb([[b("✋ Участвую", f"rg:{st['id']}")]]))
