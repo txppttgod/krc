@@ -1087,6 +1087,41 @@ c = tap(2, f"sm:{st20}"); check("finished test stage can be deleted", S()["stage
 tap(2, f"sa:{st20}:del"); tap(2, f"sa:{st20}:delok"); check("finished test stage deleted", st20 not in S()["stages"])
 c = tap(2, f"sm:{st18}"); check("finished real stage cannot be deleted", f"sa:{st18}:del" not in btns(c))
 tap(2, f"sa:{st18}:delok"); check("delete callback ignored for real stage", st18 in S()["stages"])
+# ---------- судья не принимает заезд: не та трасса / конфигурация ----------
+bot.load_state()
+for x in bot.S["stages"].values():
+    if x["state"] in ("qual", "run", "reg"):
+        x["state"] = "done" if x["state"] != "reg" else "draft"
+bot.save_state()
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:jn"); tap(2, "sd:ok"); st22 = max(S()["stages"], key=int)
+tap(2, f"sj:{st22}:add"); dm(2, "@user11"); tap(2, f"sa:{st22}:open"); tap(101, f"rg:{st22}"); tap(102, f"rg:{st22}")
+tap(2, f"sa:{st22}:close"); tap(2, f"sa:{st22}:br")
+m22 = next(m for m in S()["stages"][st22]["matches"] if m["open"] and not m["done"] and not m["bye"])
+p22 = m22["pa"]
+calls.clear()
+dm(p22, video={"file_id": "rj1", "file_unique_id": "RJ1"}); tap(p22, "up:lead:a")
+dm(p22, video={"file_id": "rj2", "file_unique_id": "RJ2"}); tap(p22, "up:send")
+check("judge sees reject button", f"jx:{st22}:{m22['id']}:0" in btns(calls))
+c = tap(150, f"jx:{st22}:{m22['id']}:0:track"); check("non-judge cannot reject", bot.mget(S()["stages"][st22], m22["id"])["tries"][0]["res"] is None)
+c = tap(11, f"jx:{st22}:{m22['id']}:0"); check("reject asks reason", f"jx:{st22}:{m22['id']}:0:cfg" in btns(c) and f"jx:{st22}:{m22['id']}:0:own" in btns(c))
+calls.clear(); c = tap(11, f"jx:{st22}:{m22['id']}:0:track")
+mm = bot.mget(S()["stages"][st22], m22["id"])
+check("run rejected, pair still open, no OMT", mm["tries"][0]["res"] == "rej" and not mm["done"] and mm["omt"] == 0 and mm["open"])
+check("both pilots told the reason", all(any(q.get("chat_id") == x and "не та трасса" in q.get("text", "") for m, q in calls) for x in (m22["pa"], m22["pb"])))
+c = tap(11, f"jv:{st22}:{m22['id']}:0:a"); check("cannot vote on rejected run", not bot.mget(S()["stages"][st22], m22["id"])["done"])
+dm(p22, video={"file_id": "rj3", "file_unique_id": "RJ3"}); tap(p22, "up:lead:a")
+dm(p22, video={"file_id": "rj4", "file_unique_id": "RJ4"}); tap(p22, "up:send")
+check("new run accepted after rejection", len(bot.mget(S()["stages"][st22], m22["id"])["tries"]) == 2)
+tap(11, f"jx:{st22}:{m22['id']}:1:own"); calls.clear(); c = dm(11, "нужна Ebisu Minami, а заезд на South")
+mm = bot.mget(S()["stages"][st22], m22["id"])
+check("own reject reason", mm["tries"][1]["res"] == "rej" and "Ebisu Minami" in mm["tries"][1]["rej"]["why"] and not S()["users"]["11"].get("aw"))
+dm(p22, video={"file_id": "rj5", "file_unique_id": "RJ5"}); tap(p22, "up:lead:a")
+dm(p22, video={"file_id": "rj6", "file_unique_id": "RJ6"}); tap(p22, "up:send")
+tap(11, f"jv:{st22}:{m22['id']}:2:b"); mm = bot.mget(S()["stages"][st22], m22["id"])
+check("decided after re-ride", mm["done"] and mm["w"] == m22["pb"])
+d22 = [x for x in bot.public_data()["stages"] if x["id"] == st22][0]
+t22 = next(m for m in d22["matches"] if m["id"] == m22["id"])["tries"]
+check("rejected runs in app data", [t["res"] for t in t22] == ["rej", "rej", "b"] and t22[0]["rej"] == "не та трасса" and t22[0]["rby"])
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)

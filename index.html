@@ -1097,7 +1097,7 @@ function feedHTML(st) {
   const live = st.matches.filter(m => m.live && !m.bye && m.a && m.b);
   const done = st.matches.filter(m => m.done && !m.bye && m.a && m.b).sort((a, b) => (b.dt || 0) - (a.dt || 0));
   let h = live.length ? `<h3>Сейчас</h3>` + live.map(m => `<div class="pcard" onclick="openMatch('${st.id}','${m.id}')"><div class="t"><span>${esc(m.name)}</span>
-    <span>${m.judging ? 'у судей' : 'едут'}${m.until ? ' · <span data-until="' + m.until + '"></span>' : ''}</span></div>
+    <span>${m.judging ? 'у судей' : (m.tries.length && m.tries[m.tries.length - 1].res === 'rej') ? 'перекатывают: ' + esc(m.tries[m.tries.length - 1].rej) : 'едут'}${m.until ? ' · <span data-until="' + m.until + '"></span>' : ''}</span></div>
     <b>${esc(pn(m.a))}</b> <span class="note">vs</span> <b>${esc(pn(m.b))}</b></div>`).join('') : '';
   if (!done.length) return h + '<div class="empty">Пока ни одного решения.</div>';
   return h + `<h3>Решения</h3><div class="card">` + done.map(m => {
@@ -1279,7 +1279,7 @@ function openMatch(sid, mid) {
   sheetMatch = [sid, mid];
   hap('light');
   const nm = p => p ? esc(p.nick) : '—';
-  const res = { a: m.a && m.a.nick, b: m.b && m.b.nick, omt: 'OMT', reset: 'сброшено' };
+  const res = { a: m.a && m.a.nick, b: m.b && m.b.nick, omt: 'OMT', reset: 'сброшено', rej: 'заезд не принят' };
   let h = `<div style="color:var(--muted);font-size:13px">${esc(st.title)} · ${esc(m.name)}</div>
     <div class="vs"><div class="${m.w === 'a' ? 'w' : ''}"><b>${nm(m.a)}</b><span class="note">${esc((m.a && m.a.club) || 'соло')}${m.sa ? ' · посев ' + m.sa : ''}</span></div>
     <span class="note">vs</span><div class="${m.w === 'b' ? 'w' : ''}"><b>${nm(m.b)}</b><span class="note">${esc((m.b && m.b.club) || 'соло')}${m.sb ? ' · посев ' + m.sb : ''}</span></div></div>`;
@@ -1297,7 +1297,7 @@ function openMatch(sid, mid) {
   }
   if (m.a && m.b && !m.bye && (st.state === 'run' || (m.picks || [0, 0])[0] + (m.picks || [0, 0])[1])) h += `<h3>Прогноз зрителей</h3><div class="card" style="padding:12px 14px">${pickInner(st, m)}</div>`;
   m.tries.forEach((t, i) => {
-    h += `<h3>Попытка ${i + 1}: ${esc(res[t.res] || t.res)}</h3><div class="card" style="padding:10px 14px">${t.votes.map(([j, v, why]) => `<div class="vote"><span>${esc(j)}</span><b>${esc(res[v] || v)}</b></div>${why ? `<div class="note" style="margin:-2px 0 6px 24px">— ${esc(why)}</div>` : ''}`).join('') || '<span class="note">голосов нет</span>'}</div>`;
+    h += `<h3>Попытка ${i + 1}: ${esc(res[t.res] || t.res)}</h3><div class="card" style="padding:10px 14px">${t.rej ? `<div class="note" style="margin-bottom:6px">🚫 ${esc(t.rby || 'судья')}: ${esc(t.rej)} — пилоты перекатывали, OMT не тратился</div>` : ''}${t.votes.map(([j, v, why]) => `<div class="vote"><span>${esc(j)}</span><b>${esc(res[v] || v)}</b></div>${why ? `<div class="note" style="margin:-2px 0 6px 24px">— ${esc(why)}</div>` : ''}`).join('') || (t.rej ? '' : '<span class="note">голосов нет</span>')}</div>`;
   });
   if (m.tries.length) h += link('Видео заездов в Телеграме', `w_${st.id}_${m.id}`, 'btn ghost');
   if (ME.org && st.state !== 'draft') {

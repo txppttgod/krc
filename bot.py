@@ -46,6 +46,8 @@ CAR_RULES = {"main": [[1000, 1099, 245, 18, 35], [1100, 1199, 265, 18, 35], [120
              "alt": [[1300, 1399, 285, 19, 35]]}
 CLASSES = {"pro": ("Pro", 30, 30, 40), "proam": ("Pro-Am", 40, 30, 30), "rookie": ("Rookie", 50, 30, 20)}
 # Причины решения судьи (по желанию) — видны пилотам и зрителям
+REJECT = {"track": "не та трасса", "cfg": "не та конфигурация трассы", "tz": "не по ТЗ (задание, зоны)",
+          "video": "видео обрезано или не читается"}
 REASONS = {"lead": "лидер сильнее", "chase": "преследование сильнее", "line": "траектория",
            "angle": "угол и стиль", "zero": "крит. ошибка соперника", "contact": "контакт по вине соперника",
            "even": "заезды равны"}
@@ -1291,7 +1293,8 @@ def vote_text(st, m, ti):
 def vote_kb(st, m, ti):
     row = [b(f"🏁 {side_name(m, 'a')}", f"jv:{st['id']}:{m['id']}:{ti}:a"),
            b(f"🏁 {side_name(m, 'b')}", f"jv:{st['id']}:{m['id']}:{ti}:b")]
-    return kb([row, [b("🔁 OMT — перезаезд", f"jv:{st['id']}:{m['id']}:{ti}:omt")] if m["omt"] < OMT_MAX else None])
+    return kb([row, [b("🔁 OMT — перезаезд", f"jv:{st['id']}:{m['id']}:{ti}:omt")] if m["omt"] < OMT_MAX else None,
+               [b("🚫 Не принять заезд", f"jx:{st['id']}:{m['id']}:{ti}")]])
 
 
 def reason_kb(st, m, ti):
@@ -1376,6 +1379,46 @@ def judge_vote(cq, sid, mid, ti, c):
         check_ach(win)
     advance(st)
     notify_next(st)
+
+
+def reject_cb(cq, sid, mid, ti, code=None):
+    # судья не принимает заезд: не та трасса/конфигурация и т. п. — пилоты перекатывают, OMT не тратится
+    j = cq["from"]["id"]
+    st = stg(sid)
+    m = mget(st, mid) if st else None
+    if not m or j not in st["judges"]:
+        return answer(cq, "Ты не судья этого этапа.", True)
+    if j in (m["pa"], m["pb"]):
+        return answer(cq, "Свою пару судить нельзя.", True)
+    t = m["tries"][int(ti)] if int(ti) < len(m["tries"]) else None
+    if not t or t["res"] is not None or m["done"]:
+        return answer(cq, "По этому заезду решение уже есть.", True)
+    answer(cq)
+    if not code:
+        return send(j, f"🚫 {m['name']}: почему заезд не принят? Причину увидят пилоты.",
+                    kb([[b(REJECT[c].capitalize(), f"jx:{sid}:{mid}:{ti}:{c}")] for c in REJECT]
+                       + [[b("✏️ Своя причина", f"jx:{sid}:{mid}:{ti}:own")]]))
+    if code == "own":
+        user(j)["aw"] = f"rejwhy:{sid}:{mid}:{ti}"
+        return send(j, "Напиши причину одним сообщением (например: «нужна Ebisu Minami, а заезд на Ebisu South»):")
+    if code not in REJECT:
+        return
+    reject_try(st, m, t, j, REJECT[code])
+
+
+def reject_try(st, m, t, j, why):
+    t["res"] = "rej"
+    t["rej"] = {"by": j, "why": why[:300]}
+    for jj, mmid in t["jm"].items():
+        edit(int(jj), mmid, vote_text(st, m, m["tries"].index(t)).replace("\n\nКто выиграл пару?", "")
+             + f"\n\n🚫 Заезд не принят ({nick(j)}): {why}. Ждём новые видео.")
+    restart_deadline(m)
+    has_tz = bool(st.get("tz", {}).get("b"))
+    for x in (m["pa"], m["pb"]):
+        send(x, f"🚫 {st['title']} · {m['name']}: судья не принял заезд — {why}.\n\n"
+                "Перекатайте по ТЗ и пришлите 2 новых видео. Это не OMT — попытки не сгорают.",
+             kb([[b("📋 ТЗ парных заездов", f"tz:{st['id']}:b")]]) if has_tz else None)
+    log(j, f"{st['title']} · {m['name']}: заезд не принят — {why}")
 
 
 def withdraw(cq, sid, mid, ti):
@@ -1806,8 +1849,9 @@ def public_data():
         seeds = {u: i + 1 for i, u in enumerate(st.get("seeds", []))}
         matches = []
         for m in st["matches"]:
-            tries = [{"res": t["res"], "votes": [[nick(int(j)), v, REASONS.get(t.get("why", {}).get(j), "")]
-                                                 for j, v in t["votes"].items()]} for t in m["tries"]
+            tries = [{"res": t["res"], "rej": (t.get("rej") or {}).get("why"), "rby": nick(t["rej"]["by"]) if t.get("rej") else None,
+                      "votes": [[nick(int(j)), v, REASONS.get(t.get("why", {}).get(j), "")]
+                                for j, v in t["votes"].items()]} for t in m["tries"]
                      if t["res"] is not None]
             pk = st.get("picks", {}).get(m["id"], {})
             matches.append({"id": m["id"], "name": m["name"], "a": pub_pilot(m["pa"]), "b": pub_pilot(m["pb"]),
@@ -2352,6 +2396,16 @@ def on_text(msg, uid, aw, text):
                 mark_videos(qfu)
             return qual_submit(uid, st, up, score)
         return send(uid, "Квалификация уже закрыта.")
+    if aw.startswith("rejwhy:"):
+        u.pop("aw", None)
+        _, sid, mid, ti = aw.split(":")
+        st = stg(sid)
+        m = mget(st, mid) if st else None
+        t = m["tries"][int(ti)] if m and int(ti) < len(m["tries"]) else None
+        if not t or t["res"] is not None or m["done"] or uid not in st["judges"]:
+            return send(uid, "По этому заезду решение уже есть.")
+        reject_try(st, m, t, uid, text.strip() or "без причины")
+        return send(uid, "🚫 Заезд не принят, пилоты знают причину.")
     if aw.startswith("daytime:") and is_org(uid):
         _, sid, top = aw.split(":")
         st = S["stages"].get(sid)
@@ -2659,6 +2713,8 @@ def handle_cb(cq):
         return judge_vote(cq, p[1], p[2], p[3], p[4])
     if k == "jw":
         return judge_reason(cq, p[1], p[2], p[3], p[4])
+    if k == "jx":
+        return reject_cb(cq, p[1], p[2], p[3], p[4] if len(p) > 4 else None)
     if k == "dl":
         answer(cq)
         if len(p) > 1 and p[1] == "new":
