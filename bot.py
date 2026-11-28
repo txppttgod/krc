@@ -134,7 +134,19 @@ def log(who, text):
 
 
 # ---------- Телеграм ----------
+BOT_BASE = 10 ** 15  # ID ботов-пилотов для тестовых этапов: настоящих пользователей с такими ID нет
+
+
+def is_bot(uid):
+    try:
+        return int(uid) >= BOT_BASE
+    except (TypeError, ValueError):
+        return False
+
+
 def api(method, payload):
+    if is_bot(payload.get("chat_id")):
+        return {}  # бот-пилот: писать некому
     try:
         res = requests.post(f"{API}/{method}", json=payload, timeout=15).json()
         if not res.get("ok"):
@@ -200,7 +212,7 @@ def user_by_un(text):
     if x is None and un.isdigit() and un in S["users"]:
         x = int(un)
     if x is None:
-        x = next((int(k) for k, p in S["pilots"].items() if p["nick"].lower() == un), None)
+        x = next((int(k) for k, p in S["pilots"].items() if p["nick"].lower() == un and not p.get("bot")), None)
     return x
 
 
@@ -415,7 +427,7 @@ def backup(uid=None):
 
 def top_text():
     tot = season_points()
-    pil = sorted(((v, u) for u, v in tot.items() if v and u in S["pilots"]), key=lambda x: -x[0])[:10]
+    pil = sorted(((v, u) for u, v in tot.items() if v and u in S["pilots"] and not is_bot(u)), key=lambda x: -x[0])[:10]
     clubs = sorted(((club_points(cid, tot), c["name"]) for cid, c in S["clubs"].items()), key=lambda x: -x[0])[:5]
     out = f"🏆 {TITLE} · {S['season']['name']}\n\nЛичный зачёт:\n"
     out += "\n".join(f"{i + 1}. {nick(int(u))}" + (f" ({club_of(int(u))['name']})" if club_of(int(u)) else "") + f" — {v}"
@@ -482,12 +494,31 @@ def check_ach(uid):
         for x in S["pilots"]:
             store[x] = achievements(int(x))
         S["ach_init"] = 1
+    if is_bot(uid):
+        return False
     have = store.setdefault(str(uid), [])
     new = [a for a in achievements(uid) if a not in have]
     for a in new:
         have.append(a)
         send(uid, f"🏅 Новое достижение: {ACH[a]}! Оно уже в твоём профиле в приложении.")
     return bool(new)
+
+
+def add_bots(st, n):
+    # боты-пилоты в тестовый этап: чтобы один человек мог прогнать пары и судейство
+    have = [int(k) for k, p in S["pilots"].items() if p.get("bot")]
+    added = 0
+    i = 0
+    while added < n:
+        i += 1
+        uid = BOT_BASE + i
+        if uid not in have:
+            S["pilots"][str(uid)] = {"pid": next_id("pid"), "nick": f"Бот-{i}", "club": None, "t": int(time.time()), "bot": True}
+            have.append(uid)
+        if uid not in st["reg"]:
+            st["reg"].append(uid)
+            added += 1
+    return added
 
 
 def ach_sweep(now):
@@ -1209,11 +1240,12 @@ def upload_cb(cq, act, arg):
             mark_videos(*(v.get("u") for v in up["v"]))
         vids = {v["lead"]: v["f"] for v in up["v"]}
         t = {"by": uid, "v": [vids["a"], vids["b"]], "votes": {}, "res": None, "t": int(time.time()), "jm": {}, "rem": 0}
+        user(uid).pop("as", None)
         m["tries"].append(t)
         user(uid).pop("up", None)
         to_judges(st, m, t)
-        opp = m["pb"] if uid == m["pa"] else m["pa"]
-        send(opp, f"🎥 {nick(uid)} сдал ваш заезд ({m['name']}) — он у судей.")
+        for opp in [x for x in (m["pa"], m["pb"]) if x != uid]:
+            send(opp, f"🎥 {nick(uid)} сдал ваш заезд ({m['name']}) — он у судей.")
         send(uid, "✅ Заезд у судей. Пока никто не проголосовал, его можно отозвать.",
              kb([[b("↩️ Отозвать", f"wd:{st['id']}:{m['id']}:{len(m['tries']) - 1}")]]))
         return answer(cq, "Отправлено")
@@ -1613,7 +1645,7 @@ def find_pilot_uid(text):
     uid = user_by_un(t) if t.startswith("@") else None
     if uid and pilot(uid):
         return uid
-    return next((int(k) for k, p in S["pilots"].items() if p["nick"].lower() == t.lstrip("@").lower()), None)
+    return next((int(k) for k, p in S["pilots"].items() if p["nick"].lower() == t.lstrip("@").lower() and not p.get("bot")), None)
 
 
 def ban(uid, why, who=None):
@@ -1886,6 +1918,8 @@ def public_data():
     pilots = []
     cur_done = [st for st in stage_list(["done"]) if st.get("season", 1) == cur_season() and not st.get("test")]
     for u, p in S["pilots"].items():
+        if p.get("bot"):
+            continue
         c = club_of(int(u))
         per = {st["id"]: st["pts"].get(u, 0) for st in cur_done if u in st["pts"]}
         w = l = 0
@@ -2132,6 +2166,10 @@ def stage_menu(uid, st):
         ok = sum(1 for r in st["qruns"].values() if r["st"] == "ok")
         rows.append([b("👨‍⚖️ Судьи", f"sj:{sid}"), b(f"⏱ Сдали {len(st['qruns'])}, засчитано {ok}", f"sm:{sid}")])
         rows.append([b("🏗 Закрыть квалификацию и построить сетку", f"sa:{sid}:qbuild")])
+    if st.get("test") and s == "reg":
+        rows.append([b("🤖 Добавить ботов-пилотов", f"sa:{sid}:bots")])
+    if st.get("test") and s == "run" and any(is_bot(x) for x in st.get("seeds", [])):
+        rows.append([b("🤖 Сдать заезд за ботов", f"sa:{sid}:botup")])
     if s == "run":
         rows.insert(0, [b("📡 Пары сейчас", f"sa:{sid}:live")])
         rows.append([b("👨‍⚖️ Судьи", f"sj:{sid}"), b("🛠 Результат вручную", f"sa:{sid}:man")])
@@ -2531,6 +2569,7 @@ def handle(msg):
     cmd = cmd.split("@")[0].lower() if text.startswith("/") else ""
     if cmd == "/cancel":
         u.pop("aw", None)
+        u.pop("as", None)
         u.pop("up", None)
         u.pop("qf", None)
         return send(uid, "Отменено.")
@@ -2567,6 +2606,12 @@ def handle(msg):
         if st:
             st["tz"].setdefault(k, {})["video"] = vid
         return send(uid, "✅ ТЗ сохранено с видео.")
+    if vid and u.get("as"):
+        st = S["stages"].get(u["as"]["sid"])
+        m = mget(st, u["as"]["mid"]) if st else None
+        if st and m and st.get("test") and st["state"] == "run" and not m["done"] and is_org(uid):
+            return upload_video(uid, st, m, vid, vuid)
+        u.pop("as", None)
     if vid:
         st, m = active_for(uid)
         if st and used_video(vuid):
@@ -3178,6 +3223,33 @@ def stage_action(cq, uid, st, act, extra):
         st["tz"] = json.loads(json.dumps(src["tz"]))
         answer(cq, f"Скопировал ТЗ из «{src['title']}»", True)
         return stage_menu(uid, st)
+    if act == "bots" and st.get("test") and s == "reg":
+        answer(cq)
+        return send(uid, "🤖 Боты-пилоты — для проверки в одиночку: они записываются в тестовый этап, им ничего не приходит, "
+                         "а видео за их пары сдаёшь ты («🤖 Сдать заезд за ботов» после сетки). Судишь сам или назначь судью.\n\nСколько добавить?",
+                    kb([[b(str(k), f"sa:{st['id']}:botsn:{k}") for k in (1, 3, 7, 15)], [b("⬅️ К этапу", f"sm:{st['id']}")]]))
+    if act == "botsn" and st.get("test") and s == "reg":
+        k = add_bots(st, min(31, int(extra[0])))
+        log(uid, f"{st['title']}: добавлено ботов {k}")
+        answer(cq, f"Добавлено ботов: {k}")
+        return stage_menu(uid, st)
+    if act == "botup" and st.get("test") and s == "run":
+        answer(cq)
+        ms = [m for m in st["matches"] if m["open"] and not m["done"] and not try_open(m) and (is_bot(m["pa"]) or is_bot(m["pb"]))]
+        if not ms:
+            return send(uid, "Сейчас нет открытых пар с ботами, которые ждут видео.", kb([[b("⬅️ К этапу", f"sm:{st['id']}")]]))
+        return send(uid, "🤖 За какую пару сдать заезд?",
+                    kb([[b(f"{m['name']}: {nick(m['pa'])} vs {nick(m['pb'])}", f"sa:{st['id']}:botm:{m['id']}")] for m in ms[:30]]
+                       + [[b("⬅️ К этапу", f"sm:{st['id']}")]]))
+    if act == "botm" and st.get("test") and s == "run":
+        m = mget(st, extra[0])
+        if not m or m["done"] or not m["open"] or try_open(m):
+            return answer(cq, "Эта пара уже не ждёт видео.", True)
+        answer(cq)
+        user(uid)["as"] = {"sid": st["id"], "mid": m["id"]}
+        user(uid).pop("up", None)
+        return send(uid, f"🎥 {m['name']}: {nick(m['pa'])} vs {nick(m['pb'])}.\nПришли 2 видео заезда (в тестовом этапе подойдут любые) — "
+                         "дальше как у пилотов: кто ведёт, «Отправить судьям». Отмена — /cancel.")
     if act == "days":
         answer(cq)
         return days_menu(uid, st)
