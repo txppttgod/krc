@@ -693,6 +693,65 @@ def build_bracket(st, seeds):
             st["third"] = "B3"
 
 
+def match_top(st, m):
+    # сколько пилотов осталось в раунде этой пары (топ-32, топ-16, …); нижняя сетка — вместе с соседним раундом верхней
+    i = m["id"]
+    if i in ("GF", "B3"):
+        return 2
+    size = st.get("bsize") or st["size"]
+    k = size.bit_length() - 1
+    r = int(i[1:].split("-")[0])
+    u = r if i[0] == "U" else min(k, r // 2 + 2)
+    return size >> (u - 1)
+
+
+def day_of(st, m):
+    d = 0
+    for i, x in enumerate(st.get("days") or [], 1):
+        if match_top(st, m) <= x["top"]:
+            d = i
+    return d
+
+
+def top_name(t):
+    return "финал" if t == 2 else "полуфинал" if t == 4 else f"топ-{t}"
+
+
+def days_text(st):
+    days = st.get("days") or []
+    if not days:
+        return ""
+    first = f"День 1: с начала сетки" + (f" — {fmt_start(st['start'])}" if st.get("start") else "")
+    rest = [f"День {i + 2}: с раунда {top_name(x['top'])}" + (f" — {fmt_start(x['start'])}" if x.get("start") else " — время не задано")
+            + (" ✓ идёт" if st["state"] == "run" and i + 1 <= st.get("dayn", 0) else "") for i, x in enumerate(days)]
+    return "📆 Дни этапа:\n" + "\n".join([first] + rest)
+
+
+def alive(st):
+    # кто ещё в сетке: на вылет — без поражений, с нижней сеткой — меньше двух
+    lim = 2 if st.get("de_on") else 1
+    lost = {}
+    for m in st["matches"]:
+        if m["done"] and not m["bye"] and m.get("l") and m["id"] != "B3":
+            lost[m["l"]] = lost.get(m["l"], 0) + 1
+    return [u for u in st.get("seeds", []) if lost.get(u, 0) < lim]
+
+
+def open_day(st, who=None):
+    days = st.get("days") or []
+    n = st.get("dayn", 0)
+    if n >= len(days):
+        return False
+    st["dayn"] = n + 1
+    x = days[n]
+    log(who, f"{st['title']}: открыт день {n + 2}")
+    if not st.get("test"):
+        post_channel(f"📆 {st['title']} · день {n + 2}: стартует {top_name(x['top'])}!", links(st["id"]))
+    orgs_dm(f"📆 {st['title']}: открыт день {n + 2} ({top_name(x['top'])}). Пары уже у пилотов.")
+    advance(st)
+    return True
+
+
 def slot(st, s):
     if "p" in s:
         return True, s["p"]
@@ -715,7 +774,7 @@ def advance(st):
             if ra and rb and (pa is None or pb is None):
                 m.update(done=True, w=pa if pb is None else pb, l=None, bye=True)
                 changed = True
-            elif ra and rb and not m["open"]:
+            elif ra and rb and not m["open"] and day_of(st, m) <= st.get("dayn", 0):
                 m["open"] = int(time.time())
                 opened.append(m)
     for m in opened:
@@ -918,6 +977,20 @@ def my_pair(uid):
               "Как сдать: пришли боту 2 видео — в одном ведёт один пилот, в другом второй. "
               "Бот спросит, кто ведёт, и отправит пару судьям. Сдать может любой из вас."))
     return send(uid, txt, kb([[dm_button(opp)], [b("📋 ТЗ парных заездов", f"tz:{st['id']}:b")], [b("⬅️ Меню", "m:home")]]))
+
+
+def days_menu(uid, st):
+    sid, days = st["id"], st.get("days") or []
+    rows = [[b(f"🗑 Убрать день {i + 2} ({top_name(x['top'])})", f"sa:{sid}:dayrm:{i}")]
+            for i, x in enumerate(days) if not (st["state"] == "run" and i + 1 <= st.get("dayn", 0))]
+    rows.append([b("➕ Добавить день", f"sa:{sid}:dayadd")])
+    if st["state"] == "run" and st.get("dayn", 0) < len(days):
+        rows.append([b(f"▶️ Открыть день {st.get('dayn', 0) + 2} сейчас", f"sa:{sid}:daygo")])
+    rows.append([b("⬅️ К этапу", f"sm:{sid}")])
+    send(uid, (days_text(st) or "Сейчас этап идёт в один день.") +
+         "\n\nЭтап можно растянуть на несколько дней: укажи, с какого раунда начинается каждый новый день и когда. "
+         "Пары этого раунда откроются только в своё время — дедлайны в перерыве не идут. Нижняя сетка едет вместе с соседним раундом верхней.",
+         kb(rows))
 
 
 def readiness(st):
@@ -1727,7 +1800,7 @@ def public_data():
             matches.append({"id": m["id"], "name": m["name"], "a": pub_pilot(m["pa"]), "b": pub_pilot(m["pb"]),
                             "sa": seeds.get(m["pa"]), "sb": seeds.get(m["pb"]),
                             "w": "a" if m["w"] is not None and m["w"] == m["pa"] else "b" if m["w"] is not None else None,
-                            "done": m["done"], "bye": m["bye"], "live": bool(m["open"] and not m["done"]), "dt": m.get("dec_t"),
+                            "done": m["done"], "bye": m["bye"], "live": bool(m["open"] and not m["done"]), "dt": m.get("dec_t"), "day": day_of(st, m) if st.get("days") else 0,
                             "judging": bool(try_open(m)) and not m["done"], "omt": m["omt"], "tries": tries, "manual": m.get("manual", False),
                             "picks": [sum(1 for v in pk.values() if v == "a"), sum(1 for v in pk.values() if v == "b")],
                             "pick_open": bool(pick_open(st, m)),
@@ -1740,6 +1813,8 @@ def public_data():
                        "size": st["size"], "de": st["de"], "qual": st["qual"], "jn": st["jn"], "dl": st.get("dl", 0),
                        "pw": st.get("pw", 0), "season": st.get("season", 1), "test": st.get("test", False),
                        "appr": st.get("appr", False), "closed": bool(st.get("closed")),
+                       "days": [{"top": x["top"], "start": x.get("start"), "open": st["state"] == "run" and i + 1 <= st.get("dayn", 0)}
+                                for i, x in enumerate(st.get("days") or [])], "dayn": st.get("dayn", 0),
                        "start": st.get("start"), "ci": len(st.get("ci", [])), "cls": st.get("cls", "proam"), "w": list(cls_of(st)), "sched": st.get("sched", ""),
                        "dsq": [[nick(int(u)), why] for u, why in st.get("dsq", {}).items()],
                        "fans": {mid: sum(1 for v in st.get("fans", {}).values() if v == mid) for mid in set(st.get("fans", {}).values())},
@@ -1983,6 +2058,8 @@ def stage_menu(uid, st):
         rows.append([b("📋 ТЗ квалификации", f"tze:{sid}:q") if st["qual"] else None, b("📋 ТЗ парных", f"tze:{sid}:b")])
         if not st["tz"] and any(x["tz"] for x in S["stages"].values() if x["id"] != sid):
             rows.append([b("📋 Взять ТЗ из прошлого этапа", f"sa:{sid}:tzcopy")])
+    if s in ("draft", "reg", "qual", "run"):
+        rows.append([b(f"📆 Дни этапа ({len(st.get('days') or []) + 1})", f"sa:{sid}:days")])
     if s == "draft":
         rows.append([b("▶️ Открыть регистрацию", f"sa:{sid}:open"), b("🗑 Удалить", f"sa:{sid}:del")])
     if s == "reg":
@@ -2007,6 +2084,8 @@ def stage_menu(uid, st):
         rows.append([b("⬇️ Итоги таблицей", f"sa:{sid}:csv")])
     rows.append([b("⬅️ Назад", "m:org")])
     extra = ("\n\n" + readiness(st)) if s in ("draft", "reg") else ""
+    if st.get("days"):
+        extra += "\n\n" + days_text(st)
     if s == "reg" and st.get("closed"):
         extra += "\n\n🔒 Регистрация закрыта — можно строить сетку" + (" (сначала квалификация)." if st["qual"] else ".")
     if s == "run":
@@ -2257,6 +2336,21 @@ def on_text(msg, uid, aw, text):
                 mark_videos(qfu)
             return qual_submit(uid, st, up, score)
         return send(uid, "Квалификация уже закрыта.")
+    if aw.startswith("daytime:") and is_org(uid):
+        _, sid, top = aw.split(":")
+        st = S["stages"].get(sid)
+        ts = parse_start(text)
+        if not st:
+            return
+        if not ts:
+            u["aw"] = aw
+            return send(uid, "Не понял дату. Напиши так: 30.11 19:00 (время московское).")
+        u.pop("aw", None)
+        days = [x for x in st.setdefault("days", []) if x["top"] != int(top)]
+        days.append({"top": int(top), "start": ts})
+        st["days"] = sorted(days, key=lambda x: -x["top"])
+        send(uid, f"📆 День с раунда {top_name(int(top))}: {fmt_start(ts)}.")
+        return days_menu(uid, st)
     if aw.startswith("qcrit:"):
         _, sid, pu = aw.split(":")
         st = S["stages"].get(sid)
@@ -3000,6 +3094,32 @@ def stage_action(cq, uid, st, act, extra):
         st["tz"] = json.loads(json.dumps(src["tz"]))
         answer(cq, f"Скопировал ТЗ из «{src['title']}»", True)
         return stage_menu(uid, st)
+    if act == "days":
+        answer(cq)
+        return days_menu(uid, st)
+    if act == "dayadd" and s in ("draft", "reg", "qual", "run"):
+        answer(cq)
+        used = {x["top"] for x in st.get("days") or []}
+        tops = [t for t in (64, 32, 16, 8, 4, 2) if t < (st.get("bsize") or st["size"]) and t not in used]
+        if not tops:
+            return send(uid, "Больше делить некуда — каждый раунд уже в своём дне.")
+        return send(uid, "С какого раунда начинается новый день?",
+                    kb([[b(top_name(t).capitalize(), f"sa:{st['id']}:daytop:{t}") for t in tops[i:i + 3]] for i in range(0, len(tops), 3)]
+                       + [[b("⬅️ К дням", f"sa:{st['id']}:days")]]))
+    if act == "daytop":
+        answer(cq)
+        user(uid)["aw"] = f"daytime:{st['id']}:{extra[0]}"
+        return send(uid, f"Когда день с раунда {top_name(int(extra[0]))}? Дата и время по Москве, например: 30.11 19:00")
+    if act == "dayrm":
+        answer(cq)
+        days = st.get("days") or []
+        i = int(extra[0])
+        if i < len(days) and not (s == "run" and i + 1 <= st.get("dayn", 0)):
+            days.pop(i)
+        return days_menu(uid, st)
+    if act == "daygo" and s == "run":
+        answer(cq, "Открываю следующий день" if open_day(st, uid) else "Все дни уже открыты", True)
+        return stage_menu(uid, st)
     if act == "live" and s == "run":
         answer(cq)
         return live_panel(uid, st)
@@ -3162,9 +3282,36 @@ def remind_judges(now):
     return changed
 
 
+def stage_days(st, now):
+    changed, rem = False, st.setdefault("rem", {})
+    for i, x in enumerate(st.get("days") or [], 1):
+        if not x.get("start") or i <= st.get("dayn", 0):
+            continue
+        lx, who = x["start"] - now, alive(st)
+        if 3600 < lx <= 86400 and not rem.get(f"D{i}d"):
+            rem[f"D{i}d"], changed = 1, True
+            for y in who:
+                send(y, f"⏰ Завтра {st['title']} продолжается: день {i + 1}, {top_name(x['top'])} — {fmt_start(x['start'])}.")
+        if 0 < lx <= 3600 and not rem.get(f"D{i}h"):
+            rem[f"D{i}h"] = rem[f"D{i}d"] = 1
+            changed = True
+            for y in who:
+                send(y, f"⏰ Через час день {i + 1} этапа {st['title']}: {top_name(x['top'])}. Пары откроются в {fmt_start(x['start'])}.")
+        if 0 < lx <= 900 and not rem.get(f"D{i}j"):
+            rem[f"D{i}j"], changed = 1, True
+            for j in st["judges"]:
+                send(j, f"⚖️ Через 15 минут день {i + 1} этапа {st['title']}.")
+        if lx <= 0 and i == st.get("dayn", 0) + 1:
+            open_day(st)
+            changed = True
+    return changed
+
+
 def stage_reminders(now):
     changed = False
     for st in stage_list(["reg", "qual", "run"]):
+        if st["state"] == "run" and st.get("days"):
+            changed = stage_days(st, now) or changed
         t0 = st.get("start")
         if not t0:
             continue

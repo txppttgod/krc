@@ -997,6 +997,71 @@ bot._card_t.clear()
 job, err = bot.card_prepare({"init": init_for(150), "kind": "pilot", "pid": 99999, "img": jpg2}); check("unknown pilot card refused", job is None)
 d17 = [x for x in bot.public_data()["stages"] if x["id"] == st17][0]
 check("decision time in app data", any(m_["dt"] for m_ in d17["matches"] if m_["done"] and not m_["bye"]))
+# ---------- этап на несколько дней ----------
+fake = {"bsize": 16, "size": 16}
+check("round tops", [bot.match_top(fake, {"id": i}) for i in ("U1-1", "U2-1", "U3-1", "U4-1", "GF", "B3", "L1-1", "L2-1", "L3-1", "L6-1")]
+      == [16, 8, 4, 2, 2, 2, 8, 4, 4, 2])
+fake["days"] = [{"top": 8}, {"top": 2}]
+check("day of round", [bot.day_of(fake, {"id": i}) for i in ("U1-1", "U2-1", "L1-1", "U3-1", "U4-1", "B3")] == [0, 1, 1, 1, 2, 2])
+bot.load_state()
+for x in bot.S["stages"].values():
+    if x["state"] in ("qual", "run", "reg"):
+        x["state"] = "done" if x["state"] != "reg" else "draft"
+bot.save_state()
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:jn"); tap(2, "sd:ok"); st18 = max(S()["stages"], key=int)
+tap(2, f"sj:{st18}:add"); dm(2, "@user11"); tap(2, f"sa:{st18}:open")
+for i in range(101, 109):
+    tap(i, f"rg:{st18}")
+c = tap(2, f"sm:{st18}"); check("stage menu has days button", f"sa:{st18}:days" in btns(c))
+c = tap(2, f"sa:{st18}:days"); check("days menu", f"sa:{st18}:dayadd" in btns(c) and "один день" in texts(c))
+c = tap(2, f"sa:{st18}:dayadd"); check("day round choice", f"sa:{st18}:daytop:4" in btns(c))
+tap(2, f"sa:{st18}:daytop:4"); g = time.gmtime(time.time() + bot.MSK + 2 * 86400)
+c = dm(2, "когда-нибудь"); check("bad day date asks again", "Не понял" in texts(c) and S()["users"]["2"].get("aw", "").startswith("daytime:"))
+c = dm(2, f"{g.tm_mday}.{g.tm_mon} 18:00")
+check("day saved", S()["stages"][st18]["days"][0]["top"] == 4 and S()["stages"][st18]["days"][0]["start"] and not S()["users"]["2"].get("aw")
+      and "полуфинал" in texts(c))
+tap(2, f"sa:{st18}:dayadd"); tap(2, f"sa:{st18}:daytop:8"); dm(2, f"{g.tm_mday}.{g.tm_mon} 17:00")
+check("days sorted by round", [x["top"] for x in S()["stages"][st18]["days"]] == [8, 4])
+c = tap(2, f"sa:{st18}:dayrm:0"); check("day removed", [x["top"] for x in S()["stages"][st18]["days"]] == [4])
+c = tap(2, f"sm:{st18}"); check("stage menu shows schedule", "День 2: с раунда полуфинал" in texts(c))
+tap(2, f"sa:{st18}:close"); tap(2, f"sa:{st18}:br")
+s18 = S()["stages"][st18]
+check("multi-day bracket built", s18["state"] == "run" and s18["bsize"] == 8)
+run_all(st18)
+s18 = S()["stages"][st18]
+check("first day stops before semis", s18["state"] == "run" and all(m["done"] for m in s18["matches"] if m["id"].startswith("U1"))
+      and not any(m["open"] for m in s18["matches"] if m["id"] in ("U2-1", "U2-2", "U3-1", "B3")))
+d18 = [x for x in bot.public_data()["stages"] if x["id"] == st18][0]
+check("days in app data", d18["days"][0]["top"] == 4 and not d18["days"][0]["open"] and d18["dayn"] == 0
+      and next(m for m in d18["matches"] if m["id"] == "U2-1")["day"] == 1)
+check("alive pilots", len(bot.alive(bot.S["stages"][st18])) == 4)
+bot.load_state(); t0 = time.time(); bot.S["stages"][st18]["days"][0]["start"] = t0 + 20 * 3600; bot.save_state()
+calls.clear(); bot.load_state(); bot.stage_reminders(t0); bot.save_state()
+check("next-day reminder to alive pilots only", len([q for m, q in calls if "продолжается" in q.get("text", "")]) == 4)
+bot.load_state(); bot.S["stages"][st18]["days"][0]["start"] = t0 + 10 * 60; bot.save_state()
+calls.clear(); bot.load_state(); bot.stage_reminders(t0); bot.save_state()
+check("hour and judge reminders for a day", len([q for m, q in calls if "Через час день 2" in q.get("text", "")]) == 4
+      and any(q.get("chat_id") == 11 and "15 минут" in q.get("text", "") for m, q in calls))
+bot.load_state(); bot.S["stages"][st18]["days"][0]["start"] = t0 - 5; bot.save_state()
+calls.clear(); bot.load_state(); bot.stage_reminders(t0); bot.save_state()
+s18 = S()["stages"][st18]
+check("day opens on time", s18["dayn"] == 1 and all(m["open"] for m in s18["matches"] if m["id"] in ("U2-1", "U2-2"))
+      and any("открыт день 2" in q.get("text", "") for m, q in calls))
+calls.clear(); bot.load_state(); bot.stage_reminders(t0); bot.save_state(); check("day opens once", not calls)
+run_all(st18)
+check("multi-day stage finishes", S()["stages"][st18]["state"] == "done")
+# открыть день кнопкой
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:jn"); tap(2, "sd:ok"); st19 = max(S()["stages"], key=int)
+tap(2, f"sj:{st19}:add"); dm(2, "@user11"); tap(2, f"sa:{st19}:open")
+for i in range(101, 105):
+    tap(i, f"rg:{st19}")
+tap(2, f"sa:{st19}:dayadd"); tap(2, f"sa:{st19}:daytop:2"); dm(2, f"{g.tm_mday}.{g.tm_mon} 20:00")
+tap(2, f"sa:{st19}:close"); tap(2, f"sa:{st19}:br"); run_all(st19)
+c = tap(2, f"sa:{st19}:days"); check("open-now button while waiting", f"sa:{st19}:daygo" in btns(c))
+c = tap(2, f"sa:{st19}:daygo"); s19 = S()["stages"][st19]
+check("day opened by button", s19["dayn"] == 1 and bot.mget(s19, "U2-1")["open"])
+c = tap(2, f"sa:{st19}:days"); check("opened day cannot be removed", f"sa:{st19}:dayrm:0" not in btns(c) and f"sa:{st19}:daygo" not in btns(c))
+run_all(st19); check("button-opened stage finishes", S()["stages"][st19]["state"] == "done")
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)

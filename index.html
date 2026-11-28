@@ -106,6 +106,7 @@ nav button.on{color:var(--accent)}
 .mc.live{border-color:var(--live);box-shadow:0 0 0 1px var(--live) inset}
 .mc.judging{border-color:var(--judge);box-shadow:0 0 0 1px var(--judge) inset}
 .mc.bye{opacity:.45}
+.mc.later{border-style:dashed}.mc.later .tag{background:#3a3a44;color:var(--muted)}
 .mc .tag{position:absolute;right:6px;top:-1px;font-size:9px;background:var(--live);color:#fff;padding:1px 5px;border-radius:0 0 5px 5px}
 .mc.judging .tag{background:var(--judge);color:#111}
 .legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--muted);margin:8px 0}
@@ -822,6 +823,21 @@ function until(ts) {  // «через 2 д 5 ч», «через 40 мин»
   const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
   return 'через ' + (d ? d + ' д ' + h + ' ч' : h ? h + ' ч ' + m + ' мин' : Math.max(1, m) + ' мин');
 }
+const topName = t => t === 2 ? 'финал' : t === 4 ? 'полуфинал' : 'топ-' + t;
+const locked = (st, m) => !m.done && !m.live && !m.bye && (m.day || 0) > (st.dayn || 0);
+function nextDay(st) {  // ближайший ещё не открытый день идущего этапа
+  const i = (st.days || []).findIndex(d => !d.open);
+  return st.state === 'run' && i >= 0 ? Object.assign({ n: i + 2 }, st.days[i]) : null;
+}
+function daysHTML(st) {
+  if (!(st.days || []).length) return '';
+  const rows = [{ n: 1, label: 'начало сетки', start: st.start, open: st.state === 'run' || st.state === 'done' }]
+    .concat(st.days.map((d, i) => ({ n: i + 2, label: 'с раунда ' + topName(d.top), start: d.start, open: d.open || st.state === 'done' })));
+  const cur = st.state === 'run' ? (st.dayn || 0) + 1 : 0;
+  return `<div class="lbl" style="margin-top:10px">Дни этапа</div>` + rows.map(r => `<div class="row"><div class="nm">День ${r.n} · ${r.label}
+    <small>${r.start ? fmtStart(r.start) : 'время не задано'}</small></div>
+    <span class="cnt">${r.n === cur ? '<b style="color:var(--accent)">идёт</b>' : r.open ? 'прошёл' : r.start ? until(r.start) : ''}</span></div>`).join('');
+}
 const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 const STATE = { draft: 'черновик', reg: 'регистрация', qual: 'квалификация', run: 'парные заезды', done: 'завершён' };
 const tme = arg => D && D.bot ? `https://t.me/${D.bot}?start=${arg}` : '#';
@@ -970,8 +986,11 @@ function renderHome() {
     <div class="note" style="margin-top:6px">Чемпионат по дрифту в CarX Drift Racing 3 · личный и клубный зачёт</div>
     ${about.text ? `<div class="text" style="margin-top:10px">${esc(about.text)}</div>` : ''}
     ${lv ? `<div class="livetag" onclick="openStage('${lv.id}')"><b>LIVE</b><span>${esc(lv.title)} · ${lvTxt}</span></div>` : ''}</div></div>`;
-  const upcoming = D.stages.filter(x => x.start && ['reg', 'qual', 'run'].includes(x.state) && x.start * 1000 > Date.now() - 3 * 3600e3)
-    .sort((a, b) => a.start - b.start).slice(0, 3);
+  const upcoming = D.stages.flatMap(x => {
+    const nd = nextDay(x);
+    if (nd && nd.start) return [{ id: x.id, title: x.title + ' · день ' + nd.n, start: nd.start }];
+    return x.start && ['reg', 'qual', 'run'].includes(x.state) && x.start * 1000 > Date.now() - 3 * 3600e3 ? [x] : [];
+  }).sort((a, b) => a.start - b.start).slice(0, 3);
   if (upcoming.length) h += `<h3>Календарь</h3><div class="card">${upcoming.map(x => `<div class="row click" onclick="openStage('${x.id}')">
     <div class="nm">${esc(x.title)}<small>${fmtStart(x.start)}</small></div><span class="cnt">${until(x.start)}</span></div>`).join('')}</div>`;
   if ((D.news || []).length) h += `<h3>Новости</h3><div class="card">${D.news.slice(0, 3).map(n => `<div class="news">
@@ -981,6 +1000,7 @@ function renderHome() {
       <h3 style="margin:4px 0">${esc(st.title)} ${badge(st)}</h3>
       <div class="note">${st.date ? esc(st.date) + ' · ' : ''}топ-${st.size} · ${st.de ? 'с лузер-сеткой' : 'на вылет'} · записано ${st.reg.length}</div>
       ${st.start && st.state === 'reg' ? `<div class="note" style="margin-top:4px">Старт ${until(st.start)}${st.start * 1000 - Date.now() < 3 * 3600e3 ? ' · на месте ' + st.ci + ' из ' + st.reg.length : ''}</div>` : ''}
+      ${nextDay(st) ? `<div class="note" style="margin-top:4px">${st.live || st.matches.some(m => m.live) ? 'Сейчас день ' + ((st.dayn || 0) + 1) + ' · ' : 'Перерыв · '}день ${nextDay(st).n} (${topName(nextDay(st).top)}) ${nextDay(st).start ? until(nextDay(st).start) : '— время уточняется'}</div>` : ''}
       ${stageProgress(st)}
       <a class="btn ${st.state === 'reg' ? 'ghost' : ''}" href="#" onclick="openStage('${st.id}');return false">${st.state === 'run' || st.state === 'done' ? 'Сетка этапа' : 'Подробнее об этапе'}</a>
       ${regBlock(st)}</div>`;
@@ -1027,6 +1047,7 @@ function renderStage() {
       <div>Судей: ${st.jn}${st.judges.length ? ' — ' + st.judges.map(esc).join(', ') : ''}</div>
       <div>Время на заезд: ${st.dl ? st.dl + ' мин' : 'без ограничения'} · протесты: ${st.pw ? 'в течение ' + st.pw + ' мин после решения' : 'нет'}</div>
       ${st.appr ? '<div>Заявки одобряет организатор</div>' : ''}${st.test ? '<div>Тестовый этап — очки не начисляются</div>' : ''}
+      ${daysHTML(st)}
       ${regBlock(st)}</div>
       ${st.sched ? `<h3>Расписание</h3><div class="card text">${esc(st.sched)}</div>` : ''}
       ${st.dsq.length ? `<h3>Дисквалифицированы</h3><div class="card">${st.dsq.map(([n, w]) => `<div class="row"><div class="nm">${esc(n)}<small>${esc(w)}</small></div></div>`).join('')}</div>` : ''}`;
@@ -1214,8 +1235,8 @@ function mcard(st, m, p, style) {
     const icon = win ? '✓' : '';
     return `<div class="r ${win ? 'w' : ''} ${lose && pl ? 'l' : ''}"><span class="sd">${sd || ''}</span><span class="nk">${pl ? esc(pn(pl)) : (m.done || m.bye ? 'BYE' : '—')}</span><span class="ic">${icon}</span></div>`;
   };
-  const cls = m.bye ? 'bye' : m.judging ? 'judging' : m.live ? 'live' : '';
-  const tag = m.judging ? 'у судей' : m.live ? 'едут' : m.omt ? `OMT×${m.omt}` : '';
+  const cls = m.bye ? 'bye' : m.judging ? 'judging' : m.live ? 'live' : locked(st, m) ? 'later' : '';
+  const tag = m.judging ? 'у судей' : m.live ? 'едут' : m.omt ? `OMT×${m.omt}` : locked(st, m) && (st.days || []).length ? 'день ' + (m.day + 1) : '';
   return `<div class="mc ${cls}" style="${style || ''}" onclick="openMatch('${st.id}','${m.id}')">${tag ? `<span class="tag">${tag}</span>` : ''}
     ${row('a', m.a, m.sa)}${row('b', m.b, m.sb)}</div>`;
 }
@@ -1262,7 +1283,7 @@ function openMatch(sid, mid) {
   let h = `<div style="color:var(--muted);font-size:13px">${esc(st.title)} · ${esc(m.name)}</div>
     <div class="vs"><div class="${m.w === 'a' ? 'w' : ''}"><b>${nm(m.a)}</b><span class="note">${esc((m.a && m.a.club) || 'соло')}${m.sa ? ' · посев ' + m.sa : ''}</span></div>
     <span class="note">vs</span><div class="${m.w === 'b' ? 'w' : ''}"><b>${nm(m.b)}</b><span class="note">${esc((m.b && m.b.club) || 'соло')}${m.sb ? ' · посев ' + m.sb : ''}</span></div></div>`;
-  h += `<div class="note">${m.bye ? 'Автопроход — соперника не было.' : m.done ? (m.manual ? 'Результат поставил организатор.' : 'Пара решена судьями.') : m.judging ? 'Заезд у судей, ждём решения.' : m.live ? 'Пилоты катают — ждём видео.' : 'Пара ещё не определилась.'}${m.omt ? ` OMT: ${m.omt}.` : ''}</div>`;
+  h += `<div class="note">${m.bye ? 'Автопроход — соперника не было.' : m.done ? (m.manual ? 'Результат поставил организатор.' : 'Пара решена судьями.') : m.judging ? 'Заезд у судей, ждём решения.' : m.live ? 'Пилоты катают — ждём видео.' : locked(st, m) ? `Пара едет в день ${m.day + 1}${st.days[m.day - 1].start ? ' — ' + fmtStart(st.days[m.day - 1].start) : ''}.` : 'Пара ещё не определилась.'}${m.omt ? ` OMT: ${m.omt}.` : ''}</div>`;
   if (m.until && !m.done) {
     const left = Math.round((m.until * 1000 - Date.now()) / 60000);
     h += `<div class="note" style="margin-top:6px">${left > 0 ? 'На заезд осталось ~' + left + ' мин' : 'Время на заезд вышло — решает организатор'}</div>`;
