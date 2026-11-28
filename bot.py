@@ -1428,13 +1428,16 @@ def reject_cb(cq, sid, mid, ti, code=None):
     answer(cq)
     if not code:
         return send(j, f"🚫 {m['name']}: почему заезд не принят? Причину увидят пилоты.",
-                    kb([[b(REJECT[c].capitalize(), f"jx:{sid}:{mid}:{ti}:{c}")] for c in REJECT]
+                    kb([[b(REJECT[c][0].upper() + REJECT[c][1:], f"jx:{sid}:{mid}:{ti}:{c}")] for c in REJECT]
                        + [[b("✏️ Своя причина", f"jx:{sid}:{mid}:{ti}:own")]]))
+    msg_id = (cq.get("message") or {}).get("message_id")
     if code == "own":
+        edit(j, msg_id, f"🚫 {m['name']}: жду причину текстом.")
         user(j)["aw"] = f"rejwhy:{sid}:{mid}:{ti}"
         return send(j, "Напиши причину одним сообщением (например: «нужна Ebisu Minami, а заезд на Ebisu South»):")
     if code not in REJECT:
         return
+    edit(j, msg_id, f"🚫 {m['name']}: заезд не принят — {REJECT[code]}.")
     reject_try(st, m, t, j, REJECT[code])
 
 
@@ -3351,7 +3354,7 @@ def stage_action(cq, uid, st, act, extra):
         rows = []
         for m in st["matches"]:
             if m["open"] and not m["done"]:
-                rows.append([b(f"{m['id']}: {nick(m['pa'])}", f"mr:{st['id']}:{m['id']}:a"),
+                rows.append([b(f"{m['name']}: {nick(m['pa'])}", f"mr:{st['id']}:{m['id']}:a"),
                              b(f"{nick(m['pb'])}", f"mr:{st['id']}:{m['id']}:b")])
         answer(cq)
         return send(uid, "🛠 Тех. победа: нажми на победителя пары." if rows else "Сейчас нет открытых пар.",
