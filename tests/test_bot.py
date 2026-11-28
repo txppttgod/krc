@@ -1181,10 +1181,11 @@ check("bracket image after each round", any("топ-16 решён" in c_ for _, 
       and all(img[:2] == bytes([255, 216]) for _, _, img in PHOTOS))
 check("no bracket image for finals", not any("финал решён" in c_ and "полуфинал" not in c_ for _, c_, _ in PHOTOS))
 check("test stage images only to organizers", not any(ch == -100777 and "Тест" in c_ for ch, c_, _ in PHOTOS))
-import os as _os
-_os.makedirs(r"C:/Users/oslik/AppData/Local/Temp/claude/b5f694d42e3d984e/37b3dc5b-ba33-46a6-8bc5-4592570bde98/scratchpad/out", exist_ok=True)
-for k_, st_ in ((8, st18), (32, st2)):
-    open(rf"C:/Users/oslik/AppData/Local/Temp/claude/b5f694d42e3d984e/37b3dc5b-ba33-46a6-8bc5-4592570bde98/scratchpad/out/bracket_{k_}.jpg", "wb").write(bot.bracket_jpg(bot.S["stages"][st_]))
+for st_ in (st18, st2):
+    img_ = bot.bracket_jpg(bot.S["stages"][st_])
+    if os.environ.get("KRC_IMG_OUT"):  # для просмотра картинок локально
+        open(os.path.join(os.environ["KRC_IMG_OUT"], f"bracket_{st_}.jpg"), "wb").write(img_)
+check("bracket images render", all(bot.bracket_jpg(bot.S["stages"][x])[:2] == bytes([255, 216]) for x in (st18, st2)))
 # ---------- награды сезона и «Пилот сезона» ----------
 bot.load_state()
 aw = bot.season_awards(); bot.save_state()
