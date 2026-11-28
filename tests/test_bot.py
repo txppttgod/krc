@@ -1076,6 +1076,17 @@ for t_ in (16, 2):
 calls.clear(); tap(2, f"sa:{st20}:close"); tap(2, f"sa:{st20}:br"); s20 = S()["stages"][st20]
 check("oversized day merged into day 1", [x["top"] for x in s20["days"]] == [2] and bot.mget(s20, "U1-1")["open"]
       and any("объединён с первым днём" in q.get("text", "") for m, q in calls))
+# ---------- удалить этап на регистрации и завершённый тестовый ----------
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:ok"); st21 = max(S()["stages"], key=int); tap(2, f"sa:{st21}:open"); tap(101, f"rg:{st21}")
+c = tap(2, f"sm:{st21}"); check("delete offered during registration", f"sa:{st21}:del" in btns(c))
+c = tap(2, f"sa:{st21}:del"); check("delete asks first", st21 in S()["stages"] and f"sa:{st21}:delok" in btns(c))
+calls.clear(); tap(2, f"sa:{st21}:delok")
+check("stage deleted, pilots told", st21 not in S()["stages"] and any(q.get("chat_id") == 101 and "отменён" in q.get("text", "") for m, q in calls))
+run_all(st20); tap(2, f"sa:{st20}:daygo"); run_all(st20)
+c = tap(2, f"sm:{st20}"); check("finished test stage can be deleted", S()["stages"][st20]["state"] == "done" and f"sa:{st20}:del" in btns(c))
+tap(2, f"sa:{st20}:del"); tap(2, f"sa:{st20}:delok"); check("finished test stage deleted", st20 not in S()["stages"])
+c = tap(2, f"sm:{st18}"); check("finished real stage cannot be deleted", f"sa:{st18}:del" not in btns(c))
+tap(2, f"sa:{st18}:delok"); check("delete callback ignored for real stage", st18 in S()["stages"])
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)

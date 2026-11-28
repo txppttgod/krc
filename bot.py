@@ -1886,6 +1886,7 @@ HELP = ("🏁 Khinkali Racing Championship — чемпионат по дриф�
         "• Сетки, таблицы, регламент и прогнозы на пары — в приложении.\n"
         "• В анкете укажи вес и колёса — бот сам сверит машину с колёсным регламентом.\n"
         "• Перед стартом бот напомнит за сутки и за час — отметься «Я на месте».\n"
+        "• Этап может идти несколько дней: пары каждого раунда открываются в свой день, бот напомнит заранее.\n"
         "• Между этапами — рейтинговые дуэли: вызови любого пилота, судья решит, рейтинг пересчитается.\n\n"
         "/menu — главное меню · /stages — этапы · /club — клуб · /duel — дуэли · /top — таблица сезона · "
         "/cancel — отменить ввод · /myid — твой ID")
@@ -2075,6 +2076,8 @@ def stage_menu(uid, st):
         rows.append([b(f"📆 Дни этапа ({len(st.get('days') or []) + 1})", f"sa:{sid}:days")])
     if s == "draft":
         rows.append([b("▶️ Открыть регистрацию", f"sa:{sid}:open"), b("🗑 Удалить", f"sa:{sid}:del")])
+    elif s == "reg" or (s == "done" and st.get("test")):
+        rows.append([b("🗑 Удалить этап", f"sa:{sid}:del")])
     if s == "reg":
         rows.append([b(f"👥 Участники ({len(st['reg'])})", f"sa:{sid}:list"),
                      b("🔓 Открыть регистрацию снова", f"sa:{sid}:reopen") if st.get("closed") else
@@ -3069,6 +3072,18 @@ def stage_action(cq, uid, st, act, extra):
             {"edit": st["id"], "start": st.get("start"), "cls": st.get("cls", "proam")}
         answer(cq)
         return send(uid, draft_text(user(uid)["draft"]), draft_kb(user(uid)["draft"]))
+    if act == "del" and (s == "reg" or (s == "done" and st.get("test"))):
+        answer(cq)
+        return send(uid, f"Удалить «{st['title']}» совсем?" + (f" Записавшимся ({len(st['reg'])}) придёт сообщение, что этап отменён." if s == "reg" and st["reg"] else "")
+                    + " Вернуть будет нельзя.", kb([[b("🗑 Да, удалить", f"sa:{st['id']}:delok"), b("✖️ Нет", f"sm:{st['id']}")]]))
+    if act == "delok" and (s == "reg" or (s == "done" and st.get("test"))):
+        if s == "reg":
+            for x in st["reg"]:
+                send(x, f"❌ Этап «{st['title']}» отменён организатором.")
+        S["stages"].pop(st["id"], None)
+        log(uid, f"удалён {st['title']}")
+        answer(cq, "Удалено")
+        return org_menu(uid)
     if act == "del" and s == "draft":
         S["stages"].pop(st["id"], None)
         log(uid, f"удалён {st['title']}")
