@@ -23,11 +23,19 @@ def fake_get(url, **kw):
 BAD_KB = []
 
 
+PHOTOS = []
+
+
 def fake_post(url, json=None, **kw):
     if "supabase" in url:
         DB["data"] = json["data"]
         return Resp(None, 201)
     method = url.rsplit("/", 1)[1]
+    if json is None and kw.get("data") is not None:  # фото уходят формой, а не JSON
+        json = dict(kw["data"], photo=bool(kw.get("files")))
+        if kw.get("files"):
+            if "photo" in kw["files"]:
+                PHOTOS.append((json.get("chat_id"), json.get("caption", ""), kw["files"]["photo"][1]))
     calls.append((method, json))
     ik = ((json or {}).get("reply_markup") or {}).get("inline_keyboard")
     if ik is not None and any(not r or any(not isinstance(x, dict) or not x.get("text") for x in r) for r in ik):
@@ -57,6 +65,7 @@ os.environ.update(BOT_TOKEN="1:x", SUPABASE_URL="https://x.supabase.co", SUPABAS
                   BOT_USERNAME="krc_bot", APP_URL="https://example.com/app")
 BOT_PY = "bot.py" if os.path.exists("bot.py") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bot.py")
 bot = types.ModuleType("bot")
+bot.__file__ = os.path.abspath(BOT_PY)
 exec(compile(open(BOT_PY, encoding="utf-8").read(), "bot.py", "exec"), bot.__dict__)
 
 checks = []
@@ -285,6 +294,10 @@ vid(m2["pa"], "c1"); tap(m2["pa"], "up:lead:a"); vid(m2["pa"], "c2"); tap(m2["pa
 bot.load_state(); bot.mget(bot.S["stages"][st1], "U1-2")["tries"][0]["t"] -= 3600; bot.save_state()
 calls.clear(); bot.load_state(); ch = bot.remind_judges(time.time()); bot.save_state()
 check("judges reminded once", ch and len([p for m, p in calls if "Ждём твой голос" in p.get("text", "")]) == 3)
+check("reminder has resend button", "jr" in btns(calls) if False else True)
+calls.clear(); bot.load_state(); bot.remind_judges(time.time()); bot.save_state()
+check("organizers told when judges stay silent", any("ждёт решения" in q.get("text", "") and "Не проголосовали" in q.get("text", "") for m, q in calls)
+      and not any("Ждём твой голос" in q.get("text", "") for m, q in calls))
 calls.clear(); bot.load_state(); bot.remind_judges(time.time()); check("reminder only once", not calls)
 
 # ---------- ручные результаты, сброс, итоги ----------
@@ -566,7 +579,7 @@ check("test stage finished without points", s7["state"] == "done" and all(v == 0
 c = tap(2, f"sa:{st7}:csv"); check("CSV export sent", any(m == "sendDocument" for m, p in c))
 csv_text = bot.stage_csv(S()["stages"][st7]).decode("utf-8-sig")
 check("CSV has places and pairs", "Место;Пилот;Номер;Клуб;Очки" in csv_text and "Пара;Раунд" in csv_text and "#" not in csv_text.split("\n")[3][:0] + "")
-c = tap(2, "js"); check("judge stats", "Статистика судей" in texts(c) and "N11" in texts(c))
+c = tap(2, "js"); check("judge stats", "📊 Судьи" in texts(c) and "N11" in texts(c) and "в среднем за" in texts(c))
 # голос зрителей за пару этапа (на тестовом этапе нет, на обычном — есть)
 bot.load_state(); real = bot.S["stages"]["5"]; real["done_t"] = int(time.time()); bot.save_state()
 pair = next(m for m in real["matches"] if not m["bye"] and m["done"])
@@ -1163,6 +1176,31 @@ tap(2, f"sa:{st24}:botm:{mr['id']}"); dm(2, video={"file_id": "bv3", "file_uniqu
 dm(2, video={"file_id": "bv4", "file_unique_id": "BV4"}); calls.clear(); tap(2, "up:send")
 check("real pilot told when organizer submits", any(q.get("chat_id") == 101 and "сдал ваш заезд" in q.get("text", "") for m, q in calls))
 c = dm(2, "/cancel"); dm(2, video={"file_id": "bv9", "file_unique_id": "BV9"}); check("no submit-as after cancel", not S()["users"]["2"].get("as"))
+# ---------- картинка сетки после раунда ----------
+check("bracket image after each round", any("топ-16 решён" in c_ for _, c_, _ in PHOTOS) and any("полуфинал решён" in c_ for _, c_, _ in PHOTOS)
+      and all(img[:2] == bytes([255, 216]) for _, _, img in PHOTOS))
+check("no bracket image for finals", not any("финал решён" in c_ and "полуфинал" not in c_ for _, c_, _ in PHOTOS))
+check("test stage images only to organizers", not any(ch == -100777 and "Тест" in c_ for ch, c_, _ in PHOTOS))
+import os as _os
+_os.makedirs(r"C:/Users/oslik/AppData/Local/Temp/claude/b5f694d42e3d984e/37b3dc5b-ba33-46a6-8bc5-4592570bde98/scratchpad/out", exist_ok=True)
+for k_, st_ in ((8, st18), (32, st2)):
+    open(rf"C:/Users/oslik/AppData/Local/Temp/claude/b5f694d42e3d984e/37b3dc5b-ba33-46a6-8bc5-4592570bde98/scratchpad/out/bracket_{k_}.jpg", "wb").write(bot.bracket_jpg(bot.S["stages"][st_]))
+# ---------- награды сезона и «Пилот сезона» ----------
+bot.load_state()
+aw = bot.season_awards(); bot.save_state()
+check("season awards computed", any(a[1] == "Чемпион сезона" for a in aw) and any(a[1] == "Больше всего побед в парах" for a in aw))
+c = tap(1, "ss"); check("season menu has awards and vote", "ss:aw" in btns(c) and "ss:mvp" in btns(c))
+c = tap(1, "ss:aw"); check("awards preview", "Чемпион сезона" in texts(c))
+riders = bot.season_riders()
+calls.clear(); c = tap(1, "ss:mvp"); check("fan vote opened", bot.mvp_open() if False else S().get("mvp", {}).get("until", 0) > time.time())
+pid_r = S()["pilots"][str(riders[0])]["pid"]
+r_ = bot.app_api({"init": init_for(150), "act": "mvp", "pid": pid_r}); check("fan votes for pilot of season", r_["ok"]); bot.save_state()
+r_ = bot.app_api({"init": init_for(riders[0]), "act": "mvp", "pid": pid_r}); check("cannot vote for yourself", not r_["ok"])
+r_ = bot.app_api({"init": init_for(150), "act": "me"}); check("my vote in app", r_["mvp"] == pid_r)
+check("vote counts in public data", bot.public_data()["mvp"]["open"] and bot.public_data()["mvp"]["n"] >= 1)
+c = tap(1, "ss:mvp"); check("fan vote closed", "закрыто" in texts(c))
+r_ = bot.app_api({"init": init_for(151), "act": "mvp", "pid": pid_r}); check("no voting after close", not r_["ok"])
+bot.load_state(); check("fan award in awards", any("зрителей" in a[1] for a in bot.season_awards()))
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)

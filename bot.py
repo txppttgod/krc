@@ -34,7 +34,8 @@ SIZES = [16, 32, 64]  # размеры сетки
 CAR_ADMIN = int(os.environ.get("CAR_ADMIN", "5607731610") or 0)
 REG_MAX = 64          # больше на этап не записываем
 OMT_MAX = 2           # сколько OMT подряд можно в одной паре, дальше судьи обязаны выбрать
-JUDGE_REMIND_MIN = 20
+JUDGE_REMIND_MIN = 15
+JUDGE_ESCALATE_MIN = 30  # столько ждём решения, потом пишем организаторам
 DL_OPTS = [0, 30, 60, 120]   # дедлайн на пару, мин (0 — без дедлайна), выбирает организатор
 PW_OPTS = [0, 10, 30]        # окно для протеста после решения судей, мин (0 — без протестов)
 FAN_HOURS = 48               # сколько часов после этапа зрители голосуют за пару этапа
@@ -830,8 +831,130 @@ def advance(st):
             set_result(st, m, "b" if str(m["pa"]) in st["dsq"] else "a")
             return
     notify_next(st)
+    if st["state"] == "run" and st["matches"] and not st.get("duel"):
+        round_posts(st)
     if st["state"] == "run" and st["matches"] and all(m["done"] for m in st["matches"]):
         finish_stage(st)
+
+
+# ---------- Картинка сетки после каждого раунда ----------
+FONT = os.path.join(os.path.dirname(os.path.abspath(globals().get("__file__") or sys.argv[0] or ".")), "fonts", "RussoOne-Regular.ttf")
+
+
+def bracket_jpg(st):
+    # верхняя сетка столбцами по раундам, лузер-сетка ниже; победитель — белым с красной полосой
+    from PIL import Image, ImageDraw, ImageFont
+    f_t, f_n, f_s = (ImageFont.truetype(FONT, z) for z in (34, 19, 15))
+    W_BOX, H_BOX, GAP_X, PAD = 250, 58, 56, 40
+    up = {}
+    low = {}
+    for m in st["matches"]:
+        if m["id"] in ("GF", "B3"):
+            continue
+        r = int(m["id"][1:].split("-")[0])
+        (up if m["id"][0] == "U" else low).setdefault(r, []).append(m)
+    cols = [up[r] for r in sorted(up)]
+    extra = [mget(st, x) for x in ("GF", "B3") if mget(st, x)]
+    n0 = len(cols[0]) if cols else 1
+    h_up = max(n0 * (H_BOX + 16), 3 * (H_BOX + 16))
+    lcols = [c for c in ([m for m in low[r] if not m["bye"]] for r in sorted(low)) if c]
+    short = lambda nm: ("ЗА 3-Е МЕСТО" if "3-е" in nm else nm.split(" · ")[-1] if nm.startswith("Нижняя") else nm.split(" · ")[0]).upper()
+    h_low = (max(len(c) for c in lcols) * (H_BOX + 16) + 90) if lcols else 0
+    ncol = len(cols) + (1 if extra else 0)
+    W = PAD * 2 + ncol * W_BOX + (ncol - 1) * GAP_X
+    W = max(W, PAD * 2 + len(lcols) * (W_BOX + GAP_X))
+    H = 150 + h_up + h_low + 70
+    img = Image.new("RGB", (W, H), (12, 12, 15))
+    d = ImageDraw.Draw(img)
+    acc, txt, mut, card = (232, 69, 44), (237, 237, 240), (130, 130, 140), (26, 26, 31)
+    for i in range(0, W, 16):  # клетчатая полоса
+        for k in range(2):
+            d.rectangle([i, k * 8, i + 7, k * 8 + 7] if (i // 16 + k) % 2 == 0 else [i + 8, k * 8, i + 15, k * 8 + 7], fill=(230, 230, 234))
+    d.text((PAD, 40), f"{TITLE.upper()}", font=f_s, fill=acc)
+    d.text((PAD, 62), st["title"], font=f_t, fill=txt)
+    done = sum(1 for m in st["matches"] if m["done"] and not m["bye"])
+    real = sum(1 for m in st["matches"] if not m["bye"] and (m["done"] or m["open"] or not m["bye"]))
+    d.text((W - PAD, 76), f"решено пар {done}", font=f_s, fill=mut, anchor="ra")
+
+    def fit(t, w):
+        t = t or "—"
+        while d.textlength(t, font=f_n) > w and len(t) > 2:
+            t = t[:-2] + "…" if not t.endswith("…") else t[:-2] + "…"
+        return t
+
+    def box(x, y, m, label=None):
+        if m["bye"]:  # автопроход: блёкло, одно имя
+            d.rounded_rectangle([x, y, x + W_BOX, y + H_BOX], 6, fill=(18, 18, 22), outline=(34, 34, 40), width=1)
+            d.text((x + 14, y + 18), fit(nick(m["w"]) if m["w"] is not None else "—", W_BOX - 90), font=f_n, fill=mut)
+            d.text((x + W_BOX - 12, y + 21), "проход", font=f_s, fill=(80, 80, 90), anchor="ra")
+            return
+        d.rounded_rectangle([x, y, x + W_BOX, y + H_BOX], 6, fill=card,
+                            outline=acc if (m["open"] and not m["done"]) else (44, 44, 52), width=2 if (m["open"] and not m["done"]) else 1)
+        for k, (u, sd) in enumerate(((m["pa"], "a"), (m["pb"], "b"))):
+            yy = y + 6 + k * 25
+            win = m["done"] and u is not None and m["w"] == u
+            lose = m["done"] and u is not None and m["w"] != u
+            if win:
+                d.rectangle([x, yy - 2, x + 4, yy + 21], fill=acc)
+            name = nick(u) if u is not None else ("BYE" if m["done"] else "")
+            d.text((x + 14, yy), fit(name, W_BOX - 30), font=f_n, fill=txt if win or not m["done"] else mut if lose else mut)
+        if label:
+            d.text((x, y - 20), label, font=f_s, fill=mut)
+    xs = []
+    for ci, col in enumerate(cols):
+        x = PAD + ci * (W_BOX + GAP_X)
+        xs.append(x)
+        step = h_up / len(col)
+        d.text((x, 118), short(col[0]["name"]), font=f_s, fill=acc)
+        for i, m in enumerate(col):
+            y = 150 + step * i + (step - H_BOX) / 2
+            box(x, int(y), m)
+            if ci + 1 < len(cols):  # линии к следующему раунду
+                ny = 150 + (h_up / len(cols[ci + 1])) * (i // 2) + (h_up / len(cols[ci + 1]) - H_BOX) / 2 + H_BOX / 2
+                cy = y + H_BOX / 2
+                d.line([(x + W_BOX, cy), (x + W_BOX + GAP_X / 2, cy), (x + W_BOX + GAP_X / 2, ny), (x + W_BOX + GAP_X, ny)], fill=(60, 60, 70), width=2)
+    if extra:
+        x = PAD + len(cols) * (W_BOX + GAP_X)
+        for i, m in enumerate(extra):
+            y = 150 + h_up / 2 - H_BOX / 2 + (i * (H_BOX + 50) - (25 if len(extra) > 1 else 0))
+            box(x, int(y), m, "ГРАНД-ФИНАЛ" if m["id"] == "GF" else "ЗА 3-Е МЕСТО")
+    if lcols:
+        y0 = 150 + h_up + 40
+        d.text((PAD, y0), "НИЖНЯЯ СЕТКА", font=f_s, fill=acc)
+        for ci, col in enumerate(lcols):
+            x = PAD + ci * (W_BOX + GAP_X)
+            d.text((x, y0 + 26), short(col[0]["name"]), font=f_s, fill=mut)
+            for i, m in enumerate(col):
+                box(x, y0 + 56 + i * (H_BOX + 16), m)
+    d.text((PAD, H - 40), f"@{BOT_USERNAME}" if BOT_USERNAME else TITLE, font=f_s, fill=mut)
+    import io
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=88)
+    return buf.getvalue()
+
+
+def round_posts(st):
+    # раунд решён целиком — картинка сетки организаторам и в канал (тестовые этапы — только организаторам)
+    rp = st.setdefault("rp", [])
+    tiers = {}
+    for m in st["matches"]:
+        tiers.setdefault(match_top(st, m), []).append(m)
+    for t in sorted(tiers, reverse=True):
+        ms = [m for m in tiers[t] if not m["bye"]]
+        if t <= 2 or t in rp or not ms or not all(m["done"] for m in tiers[t]):
+            continue
+        rp.append(t)
+        nxt = max((x for x in tiers if x < t), default=2)
+        cap = f"🏎 {st['title']}: {top_name(t)} решён. Дальше — {top_name(nxt)}."
+        try:
+            img = bracket_jpg(st)
+        except Exception as e:
+            print("Картинка сетки не получилась:", repr(e))
+            continue
+        for o in set(OWNER_IDS) | set(S["orgs"]):
+            send_photo(o, img, cap)
+        if not st.get("test") and S.get("channel"):
+            send_photo(S["channel"], img, cap + "\n" + "Сетка целиком — в приложении.")
 
 
 def stage_places(st):
@@ -1302,6 +1425,54 @@ def judge_queue(j, sid=None):
     return out
 
 
+def judge_stats(all_time=False):
+    # по этапам текущего сезона (без тестовых): сколько рассудил, как быстро, сколько раз голос разошёлся с решением
+    out = {}
+    for st in S["stages"].values():
+        if st.get("test") or (not all_time and st.get("season", 1) != cur_season()):
+            continue
+        for m in st["matches"]:
+            for t in m["tries"]:
+                for j, v in t["votes"].items():
+                    r = out.setdefault(j, {"n": 0, "dif": 0, "rej": 0, "miss": 0, "dt": [], "omt": 0, "pr": 0, "pr_ok": 0})
+                    r["n"] += 1
+                    r["omt"] += v == "omt"
+                    if t["res"] in ("a", "b", "omt") and v != t["res"]:
+                        r["dif"] += 1
+                    if t.get("vt", {}).get(j):
+                        r["dt"].append(t["vt"][j] - t["t"])
+                if t.get("rej"):
+                    out.setdefault(str(t["rej"]["by"]), {"n": 0, "dif": 0, "rej": 0, "miss": 0, "dt": [], "omt": 0, "pr": 0, "pr_ok": 0})["rej"] += 1
+                if t["res"] in ("a", "b", "omt") and not st.get("duel"):
+                    for j in eligible(st, m):
+                        if str(j) not in t["votes"]:
+                            out.setdefault(str(j), {"n": 0, "dif": 0, "rej": 0, "miss": 0, "dt": [], "omt": 0, "pr": 0, "pr_ok": 0})["miss"] += 1
+            for pr in ([m["protest"]] if m.get("protest") else []) + m.get("protests", []):
+                last = next((t for t in reversed(m["tries"]) if t["res"] in ("a", "b", "reset")), None)
+                for j in (last or {}).get("votes", {}):
+                    r = out.setdefault(j, {"n": 0, "dif": 0, "rej": 0, "miss": 0, "dt": [], "omt": 0, "pr": 0, "pr_ok": 0})
+                    r["pr"] += 1
+                    r["pr_ok"] += pr.get("res") == "omt"
+    return out
+
+
+def judge_stats_text():
+    rows, when = sorted(judge_stats().items(), key=lambda x: -x[1]["n"]), S["season"]["name"]
+    if not rows:
+        rows, when = sorted(judge_stats(True).items(), key=lambda x: -x[1]["n"]), "все сезоны (в текущем голосов ещё нет)"
+    if not rows:
+        return "📊 Судьи ещё ничего не судили."
+    lines = []
+    for j, r in rows:
+        avg = f"{round(sum(r['dt']) / len(r['dt']) / 60)} мин" if r["dt"] else "—"
+        lines.append(f"• {nick(int(j))}: голосов {r['n']} · в среднем за {avg} · не совпал с решением {r['dif']}"
+                     + (f" · OMT {r['omt']} ({round(r['omt'] / r['n'] * 100)}%)" if r["n"] and r["omt"] else "")
+                     + (f" · протестов по его парам {r['pr']}, принято {r['pr_ok']}" if r["pr"] else "")
+                     + (f" · не принял заездов {r['rej']}" if r["rej"] else "") + (f" · пропустил {r['miss']}" if r["miss"] else ""))
+    return (f"📊 Судьи · {when} (тестовые этапы не считаются)\n\n" + "\n".join(lines)
+            + "\n\n«Не совпал» — голос отличался от итогового решения пары. «Пропустил» — пару решили без его голоса.")
+
+
 def judge_resend(j, sid=None, quiet=False):
     q = judge_queue(j, sid)
     if not q:
@@ -1378,6 +1549,7 @@ def judge_vote(cq, sid, mid, ti, c):
     if c == "omt" and m["omt"] >= OMT_MAX:
         return answer(cq, "Лимит OMT исчерпан — выбери победителя.", True)
     t["votes"][str(j)] = c
+    t.setdefault("vt", {})[str(j)] = int(time.time())
     res = decide(st, m, t)
     answer(cq, f"Голос: {choice_name(m, c)}")
     send(j, f"Почему {choice_name(m, c)}? По желанию — причину увидят пилоты и зрители в приложении.",
@@ -1599,19 +1771,100 @@ def points_text():
     return "\n".join(rows)
 
 
+def mvp_open():
+    v = S.get("mvp") or {}
+    return v.get("season") == cur_season() and time.time() < v.get("until", 0)
+
+
+def season_riders():
+    # кто ехал в этапах текущего сезона (без тестовых)
+    out = []
+    for st in S["stages"].values():
+        if st["state"] == "done" and not st.get("test") and st.get("season", 1) == cur_season():
+            out += [int(u) for u in st["places"] if int(u) not in out and not is_bot(u)]
+    return out
+
+
+def mvp_vote(uid, pid):
+    if not mvp_open():
+        return {"ok": False, "error": "Голосование за пилота сезона закрыто"}
+    x = uid_by_pid(pid)
+    if not x or x not in season_riders():
+        return {"ok": False, "error": "За этого пилота голосовать нельзя"}
+    if x == uid:
+        return {"ok": False, "error": "За себя голосовать нельзя"}
+    S["mvp"]["votes"][str(uid)] = x
+    return {"ok": True}
+
+
+def season_awards():
+    tot = season_points()
+    cur = [st for st in S["stages"].values() if st["state"] == "done" and not st.get("test") and st.get("season", 1) == cur_season()]
+    out = []
+    if tot:
+        u, v = max(tot.items(), key=lambda x: x[1])
+        if v:
+            out.append(["🏆", "Чемпион сезона", nick(int(u)), f"{v} очк."])
+    clubs = sorted(((club_points(cid, tot), c["name"]) for cid, c in S["clubs"].items()), reverse=True)
+    if clubs and clubs[0][0]:
+        out.append(["👥", "Лучший клуб", clubs[0][1], f"{clubs[0][0]} очк."])
+    first = {}
+    for st in S["stages"].values():
+        if st["state"] == "done" and not st.get("test"):
+            for u in st["places"]:
+                first[u] = min(first.get(u, 10 ** 6), st.get("season", 1))
+    champ = max(tot.items(), key=lambda x: x[1])[0] if tot else None
+    rook = [(tot.get(u, 0), u) for u, sn in first.items() if sn == cur_season() and tot.get(u, 0) and u != champ]
+    if rook and cur_season() > 1:  # в первом сезоне новички все
+        v, u = max(rook)
+        out.append(["🌱", "Новичок сезона", nick(int(u)), f"{v} очк. в первом сезоне"])
+    wins, omtw = {}, {}
+    for st in cur:
+        for m in st["matches"]:
+            if m["done"] and not m["bye"] and m["w"] is not None and m["l"] is not None:
+                wins[m["w"]] = wins.get(m["w"], 0) + 1
+                if m["omt"]:
+                    omtw[m["w"]] = omtw.get(m["w"], 0) + 1
+    if wins:
+        u, v = max(wins.items(), key=lambda x: x[1])
+        out.append(["⚔️", "Больше всего побед в парах", nick(u), f"{v}"])
+    if omtw:
+        u, v = max(omtw.items(), key=lambda x: x[1])
+        out.append(["🔁", "Король OMT", nick(u), f"побед после OMT: {v}"])
+    el = [(elo(int(u)), int(u)) for u in S.get("elo", {}) if not is_bot(u)]
+    if el and max(el)[0] > 1000:
+        v, u = max(el)
+        out.append(["🎯", "Лучший дуэлянт", nick(u), f"рейтинг {v}"])
+    votes = (S.get("mvp") or {}).get("votes", {}) if (S.get("mvp") or {}).get("season") == cur_season() else {}
+    if votes:
+        cnt = {}
+        for x in votes.values():
+            cnt[x] = cnt.get(x, 0) + 1
+        u, v = max(cnt.items(), key=lambda x: x[1])
+        out.append(["⭐", "Пилот сезона по голосу зрителей", nick(u), f"голосов: {v}"])
+    return out
+
+
+def awards_text(aw):
+    return "\n".join(f"{a[0]} {a[1]}: {a[2]} — {a[3]}" for a in aw) or "Наград пока нет — в сезоне не было завершённых этапов."
+
+
 def finish_season(uid):
     tot = season_points()
     top = sorted(((nick(int(u)), (club_of(int(u)) or {}).get("name", ""), p) for u, p in tot.items()), key=lambda x: -x[2])[:10]
     clubs = sorted(((c["name"], club_points(cid, tot)) for cid, c in S["clubs"].items()), key=lambda x: -x[1])[:5]
+    aw = season_awards()
     S["seasons"].append({"n": cur_season(), "name": S["season"]["name"], "pilots": [list(x) for x in top],
-                         "clubs": [list(x) for x in clubs], "end": int(time.time())})
+                         "clubs": [list(x) for x in clubs], "end": int(time.time()), "awards": aw})
+    post_channel(f"🏆 Награды · {S['season']['name']}\n\n" + awards_text(aw), links())
     n = cur_season() + 1
     S["season"] = {"n": n, "name": f"Сезон {n}"}
     log(uid, f"завершён сезон, начался «Сезон {n}»")
     champ = f"\n🏆 Чемпион: {top[0][0]} — {top[0][2]} очк." if top else ""
     club = f"\n👥 Лучший клуб: {clubs[0][0]} — {clubs[0][1]} очк." if clubs and clubs[0][1] else ""
     for x in list(S["pilots"]):
-        send(int(x), f"🏁 {S['seasons'][-1]['name']} завершён!{champ}{club}\n\nНачинается {S['season']['name']} — очки с нуля.")
+        send(int(x), f"🏁 {S['seasons'][-1]['name']} завершён!{champ}{club}\n\n🏅 Награды сезона:\n{awards_text(S['seasons'][-1]['awards'])}"
+                     f"\n\nНачинается {S['season']['name']} — очки с нуля.")
 
 
 # ---------- Следующая пара, дисквалификация, отстранение ----------
@@ -1661,35 +1914,6 @@ def ban(uid, why, who=None):
 
 
 # ---------- Статистика судей, выгрузка, зрительский приз ----------
-def judge_stats():
-    out = {}
-    for st in S["stages"].values():
-        for m in st["matches"]:
-            for t in m["tries"]:
-                if t["res"] is None:
-                    continue
-                for j, v in t["votes"].items():
-                    x = out.setdefault(j, {"n": 0, "omt": 0, "pr": 0, "pr_ok": 0})
-                    x["n"] += 1
-                    x["omt"] += v == "omt"
-            for pr in ([m["protest"]] if m.get("protest") else []) + m.get("protests", []):
-                last = next((t for t in reversed(m["tries"]) if t["res"] in ("a", "b", "reset")), None)
-                for j in (last or {}).get("votes", {}):
-                    x = out.setdefault(j, {"n": 0, "omt": 0, "pr": 0, "pr_ok": 0})
-                    x["pr"] += 1
-                    x["pr_ok"] += pr.get("res") == "omt"
-    return out
-
-
-def judge_stats_text():
-    st = judge_stats()
-    if not st:
-        return "📊 Судьи ещё ничего не судили."
-    rows = [f"• {nick(int(j))}: голосов {x['n']}, OMT {x['omt']} ({round(x['omt'] / x['n'] * 100) if x['n'] else 0}%), "
-            f"протестов по его парам {x['pr']}, принято {x['pr_ok']}" for j, x in sorted(st.items(), key=lambda kv: -kv[1]["n"])]
-    return "📊 Статистика судей (все этапы)\n\n" + "\n".join(rows)
-
-
 def stage_csv(st):
     import csv
     import io
@@ -1949,6 +2173,8 @@ def public_data():
     content = {k: {"text": v.get("text", ""), "photos": [ph["k"] for ph in v.get("photos", [])]} for k, v in S["content"].items()}
     return {"title": TITLE, "bot": BOT_USERNAME, "stages": stages, "pilots": pilots, "clubs": clubs, "content": content,
             "points": S["points"], "club_max": CLUB_MAX, "season": S["season"], "seasons": S["seasons"][::-1],
+            "mvp": {"open": mvp_open(), "until": (S.get("mvp") or {}).get("until"), "n": len((S.get("mvp") or {}).get("votes", {})) if mvp_open() else 0,
+                    "riders": [pilot(x)["pid"] for x in season_riders() if pilot(x)] if mvp_open() else []},
             "news": S["news"][:10], "car_rules": S.get("car_rules") or CAR_RULES,
             "pickers": [{k: v for k, v in r.items() if k != "uid"} for r in pick_table()[:20]],
             "channel": bool(S.get("channel")),
@@ -3133,8 +3359,26 @@ def org_cb(cq, uid, p):
             if stage_list(["reg", "qual", "run"]):
                 return send(uid, "Сначала заверши все идущие этапы.")
             finish_season(uid)
-        return send(uid, f"🏆 Сейчас: {S['season']['name']}. Прошлых сезонов: {len(S['seasons'])}.",
-                    kb([[b("✏️ Название", "ss:name"), b("🏁 Завершить сезон", "ss:end")], [b("⬅️ Назад", "m:org")]]))
+        if len(p) > 1 and p[1] == "aw":
+            return send(uid, f"🏅 Награды, если завершить «{S['season']['name']}» сейчас:\n\n" + awards_text(season_awards()),
+                        kb([[b("⬅️ Сезон", "ss")]]))
+        if len(p) > 1 and p[1] == "mvp":
+            if mvp_open():
+                S["mvp"]["until"] = int(time.time())
+                send(uid, f"🗳 Голосование закрыто. Голосов: {len(S['mvp']['votes'])}. Итог войдёт в награды сезона.")
+            else:
+                riders = season_riders()
+                if len(riders) < 2:
+                    return send(uid, "Голосовать пока не за кого — нужны завершённые этапы сезона.")
+                old = (S.get("mvp") or {}).get("votes", {}) if (S.get("mvp") or {}).get("season") == cur_season() else {}
+                S["mvp"] = {"season": cur_season(), "until": int(time.time()) + 48 * 3600, "votes": old}
+                post_channel(f"🗳 Кто пилот сезона? Голосование в приложении открыто на 48 часов.", links())
+                send(uid, "🗳 Голосование «Пилот сезона» открыто на 48 часов — в приложении, вкладка «Пилоты». Итог войдёт в награды.")
+        mv = (f"\n🗳 Голосование за пилота сезона идёт, голосов: {len(S['mvp']['votes'])}." if mvp_open() else "")
+        return send(uid, f"🏆 Сейчас: {S['season']['name']}. Прошлых сезонов: {len(S['seasons'])}.{mv}",
+                    kb([[b("✏️ Название", "ss:name"), b("🏁 Завершить сезон", "ss:end")],
+                        [b("🗳 Закрыть голосование" if mvp_open() else "🗳 Голосование «Пилот сезона»", "ss:mvp"),
+                         b("🏅 Награды сезона", "ss:aw")], [b("⬅️ Назад", "m:org")]]))
     if k == "oc":
         answer(cq)
         c = S["clubs"].get(p[2]) if len(p) > 2 else None
@@ -3393,7 +3637,9 @@ def app_api(req):
         my_picks = {sid: {mid: pk[str(uid)] for mid, pk in st.get("picks", {}).items() if str(uid) in pk}
                     for sid, st in S["stages"].items() if any(str(uid) in pk for pk in st.get("picks", {}).values())}
         my_stat = next(([r["ok"], r["n"]] for r in pick_table() if r["uid"] == uid), [0, 0])
+        mv = (S.get("mvp") or {}).get("votes", {}).get(str(uid)) if mvp_open() else None
         return {"ok": True, "org": is_org(uid), "pid": p["pid"] if p else None, "fans": mine, "reg": regs,
+                "mvp": pilot(mv)["pid"] if mv and pilot(mv) else None,
                 "picks": my_picks, "pstat": my_stat,
                 "judge": judge, "jq": len(judge_queue(uid)) if judge else 0,
                 "pair": {"sid": a_st["id"], "mid": a_m["id"] if a_m else None,
@@ -3402,6 +3648,8 @@ def app_api(req):
                 if a_st else None}
     if req.get("act") == "fan":
         return fan_vote(uid, req.get("sid"), req.get("mid"))
+    if req.get("act") == "mvp":
+        return mvp_vote(uid, req.get("pid"))
     if req.get("act") == "pick":
         remember(u)  # имя для таблицы прогнозистов
         return pick(uid, req.get("sid"), req.get("mid"), req.get("side"))
@@ -3432,12 +3680,22 @@ def remind_judges(now):
     for st in stage_list(["run"]):
         for m in st["matches"]:
             t = try_open(m)
-            if t and not t.get("rem") and now - t["t"] > JUDGE_REMIND_MIN * 60:
+            if not t:
+                continue
+            silent = [j for j in eligible(st, m) if str(j) not in t["votes"]]
+            if not t.get("rem") and now - t["t"] > JUDGE_REMIND_MIN * 60:
                 t["rem"] = 1
                 changed = True
-                for j in eligible(st, m):
-                    if str(j) not in t["votes"]:
-                        send(j, f"⏰ Ждём твой голос: {st['title']} · {m['name']} ({side_name(m, 'a')} vs {side_name(m, 'b')}).")
+                for j in silent:
+                    send(j, f"⏰ Ждём твой голос: {st['title']} · {m['name']} ({side_name(m, 'a')} vs {side_name(m, 'b')}). "
+                            f"Заезд ждёт уже {int((now - t['t']) // 60)} мин.", kb([[b("📨 Прислать заезд снова", "jr")]]))
+            elif t.get("rem") == 1 and now - t["t"] > JUDGE_ESCALATE_MIN * 60:
+                t["rem"] = 2
+                changed = True
+                orgs_dm(f"⚠️ {st['title']} · {m['name']} ({side_name(m, 'a')} vs {side_name(m, 'b')}): заезд ждёт решения "
+                        f"{int((now - t['t']) // 60)} мин. Не проголосовали: {', '.join(nick(j) for j in silent) or 'судей нет'}.\n"
+                        "Можно добавить судью или поставить результат вручную.",
+                        kb([[b("👨‍⚖️ Судьи", f"sj:{st['id']}"), b("🛠 Результат вручную", f"sa:{st['id']}:man")]]))
     return changed
 
 

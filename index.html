@@ -106,7 +106,9 @@ nav button.on{color:var(--accent)}
 .mc.live{border-color:var(--live);box-shadow:0 0 0 1px var(--live) inset}
 .mc.judging{border-color:var(--judge);box-shadow:0 0 0 1px var(--judge) inset}
 .mc.bye{opacity:.45}
-.mc.later{border-style:dashed}.mc.later .tag{background:#3a3a44;color:var(--muted)}
+.mc.later{border-style:dashed}
+.mvp{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}.mvp button{font:inherit;font-size:13px;padding:7px 11px;border-radius:7px;border:1px solid var(--line,#2a2a32);background:transparent;color:inherit;cursor:pointer}
+.mvp button.on{background:var(--accent);border-color:var(--accent);color:#fff}.mvp button:disabled{opacity:.35}.mc.later .tag{background:#3a3a44;color:var(--muted)}
 .mc .tag{position:absolute;right:6px;top:-1px;font-size:9px;background:var(--live);color:#fff;padding:1px 5px;border-radius:0 0 5px 5px}
 .mc.judging .tag{background:var(--judge);color:#111}
 .legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--muted);margin:8px 0}
@@ -1341,7 +1343,7 @@ function renderPilots() {
     `<span class="chip ${pView === k ? 'on' : ''}" onclick="setPView('${k}')">${t}</span>`).join('')}</div>`;
   if (pView === 'duels') { document.getElementById('pilots').innerHTML = `<h2>Рейтинг дуэлей</h2>` + chips + duelsHTML(); return; }
   if (pView === 'records') { document.getElementById('pilots').innerHTML = `<h2>Рекорды · ${esc(D.season ? D.season.name : '')}</h2>` + chips + recordsHTML(); return; }
-  document.getElementById('pilots').innerHTML = `<h2>Личный зачёт · ${esc(D.season ? D.season.name : '')}</h2>` + chips + (D.pilots.length ? `<div class="card" style="overflow-x:auto"><table>
+  document.getElementById('pilots').innerHTML = `<h2>Личный зачёт · ${esc(D.season ? D.season.name : '')}</h2>` + chips + mvpHTML() + (D.pilots.length ? `<div class="card" style="overflow-x:auto"><table>
     <tr><th>#</th><th>Пилот</th>${done.map(s => `<th style="text-align:right">Э${s.n}</th>`).join('')}<th style="text-align:right">Очки</th></tr>
     ${D.pilots.map((p, i) => `<tr class="click" onclick="openPilot(${p.id})"><td>${i + 1}</td><td>${p.num ? '<span class="note">#' + p.num + '</span> ' : ''}${esc(p.nick)}${p.banned ? '<span class="tagx ban">БАН</span>' : ''}${(p.fan || []).length ? '<span class="tagx fan">★</span>' : ''}<div class="note">${esc(p.club || 'соло')}</div></td>
       ${done.map(s => `<td class="n" style="color:var(--muted)">${p.stages[s.id] ?? '·'}</td>`).join('')}<td class="n">${p.pts}</td></tr>`).join('')}</table></div>
@@ -1392,7 +1394,8 @@ function seasonsArchive() {
   if (!(D.seasons || []).length) return '';
   return `<h3>Прошлые сезоны</h3>` + D.seasons.map(s => `<div class="card"><b>${esc(s.name)}</b>
     ${s.pilots.slice(0, 3).map((p, i) => `<div class="row"><span class="pl p${i + 1}">${i + 1}</span><div class="nm">${esc(p[0])}<small>${esc(p[1] || 'соло')}</small></div><span class="pt">${p[2]}</span></div>`).join('')}
-    ${s.clubs.length ? `<div class="note" style="margin-top:6px">Лучший клуб: ${esc(s.clubs[0][0])} — ${s.clubs[0][1]}</div>` : ''}</div>`).join('');
+    ${(s.awards || []).length ? `<div class="lbl" style="margin-top:10px">Награды сезона</div>` + s.awards.map(a => `<div class="row"><span style="width:26px">${a[0]}</span><div class="nm">${esc(a[2])}<small>${esc(a[1])}</small></div><span class="note">${esc(a[3])}</span></div>`).join('')
+      : s.clubs.length ? `<div class="note" style="margin-top:6px">Лучший клуб: ${esc(s.clubs[0][0])} — ${s.clubs[0][1]}</div>` : ''}</div>`).join('');
 }
 // Зрительский приз: голосуем за лучшую пару этапа
 function fanBlock(st) {
@@ -1409,6 +1412,25 @@ function fanBlock(st) {
   return `<h3>Голосуй за пару этапа</h3><p class="note">Голосование ещё ~${left} ч. ${TG ? 'Можно поменять выбор.' : 'Голосовать можно в приложении внутри Телеграма.'}</p>
     <div class="card">${pairs.map(m => `<div class="fan"><div class="nm">${esc(pn(m.a))} vs ${esc(pn(m.b))}<div class="note">${esc(m.name)} · ${st.fans[m.id] || 0} гол.</div></div>
       ${TG ? `<button class="${mine === m.id ? 'on' : ''}" onclick="fanVote('${st.id}','${m.id}')">${mine === m.id ? '✓ мой голос' : 'Голосую'}</button>` : ''}</div>`).join('')}</div>`;
+}
+function mvpHTML() {
+  const mv = D.mvp || {};
+  if (!mv.open) return '';
+  const list = D.pilots.filter(p => (mv.riders || []).includes(p.id));
+  const mine = ME.mvp;
+  return `<div class="card"><div class="lbl">Голосование зрителей</div><h3 style="margin:4px 0">🗳 Пилот сезона</h3>
+    <div class="note">Кто лучше всех ехал в этом сезоне? Итог войдёт в награды сезона. Голосов: ${mv.n}${mv.until ? ' · закроется ' + until(mv.until).replace('через ', 'через ') : ''}</div>
+    ${TG ? `<div class="mvp">${list.map(p => `<button class="${mine === p.id ? 'on' : ''}" ${p.id === ME.pid ? 'disabled' : ''} onclick="mvpVote(${p.id})">${mine === p.id ? '✓ ' : ''}${esc(p.nick)}</button>`).join('')}</div>
+      ${mine ? '<div class="note" style="margin-top:6px">Голос можно поменять, пока голосование открыто.</div>' : ''}`
+      : '<div class="note" style="margin-top:6px">Голосовать можно в приложении внутри Телеграма.</div>'}</div>`;
+}
+async function mvpVote(pid) {
+  hap('light');
+  const r = await api({ act: 'mvp', pid });
+  if (!r.ok) { hap('err'); alert(r.error); return; }
+  hap('ok');
+  ME.mvp = pid;
+  await load();
 }
 async function fanVote(sid, mid) {
   hap('light');
