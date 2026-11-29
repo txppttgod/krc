@@ -1202,6 +1202,83 @@ check("vote counts in public data", bot.public_data()["mvp"]["open"] and bot.pub
 c = tap(1, "ss:mvp"); check("fan vote closed", "закрыто" in texts(c))
 r_ = bot.app_api({"init": init_for(151), "act": "mvp", "pid": pid_r}); check("no voting after close", not r_["ok"])
 bot.load_state(); check("fan award in awards", any("зрителей" in a[1] for a in bot.season_awards()))
+# ---------- организатор отменяет решение судей (даже будучи судьёй) ----------
+bot.load_state()
+for x in bot.S["stages"].values():
+    if x["state"] in ("qual", "run", "reg"):
+        x["state"] = "done" if x["state"] != "reg" else "draft"
+bot.save_state()
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:jn"); tap(2, "sd:ok"); st25 = max(S()["stages"], key=int)
+tap(2, f"sj:{st25}:add"); dm(2, "@user2"); check("organizer is also judge", 2 in S()["stages"][st25]["judges"])
+tap(2, f"sa:{st25}:open")
+for i in (101, 102, 103, 104):
+    tap(i, f"rg:{st25}")
+tap(2, f"sa:{st25}:close"); tap(2, f"sa:{st25}:br")
+VN = [0]
+
+
+def ride(sid, mid, side):
+    m_ = bot.mget(S()["stages"][sid], mid)
+    for _ in range(2):
+        VN[0] += 1
+        dm(m_["pa"], video={"file_id": f"ov{VN[0]}", "file_unique_id": f"OV{VN[0]}"})
+        if _ == 0:
+            tap(m_["pa"], "up:lead:a")
+    tap(m_["pa"], "up:send")
+    ti = len(bot.mget(S()["stages"][sid], mid)["tries"]) - 1
+    tap(2, f"jv:{sid}:{mid}:{ti}:{side}")
+
+
+ride(st25, "U1-1", "a"); ride(st25, "U1-2", "a")
+s25 = S()["stages"][st25]
+sf = bot.mget(s25, "U1-1"); old_w, old_l = sf["w"], sf["l"]
+ride(st25, "U2-1", "a"); ride(st25, "B3", "a")
+check("stage finished by judges", S()["stages"][st25]["state"] == "done")
+c = tap(2, f"sm:{st25}"); check("undo button in finished stage", f"sa:{st25}:undo" in btns(c))
+c = tap(101, f"sa:{st25}:undo:U1-1:b"); check("non-organizer cannot undo", bot.mget(S()["stages"][st25], "U1-1")["w"] == old_w)
+c = tap(2, f"sa:{st25}:undo"); check("undo lists decisions", f"sa:{st25}:undo:U1-1" in btns(c))
+c = tap(2, f"sa:{st25}:undo:U1-1")
+check("undo shows what will be reset", "Финал" in texts(c) and "сбросятся" in texts(c) and "завершён" in texts(c)
+      and f"sa:{st25}:undo:U1-1:rerun" in btns(c) and f"sa:{st25}:undo:U1-1:b" in btns(c))
+calls.clear(); tap(2, f"sa:{st25}:undo:U1-1:b")
+s25 = S()["stages"][st25]; sf = bot.mget(s25, "U1-1"); fin = bot.mget(s25, "U2-1"); b3 = bot.mget(s25, "B3")
+check("winner changed by organizer", sf["w"] == old_l and sf["l"] == old_w and sf["manual"] and sf["ovr"]["mode"] == "b")
+check("judges' try marked cancelled", sf["tries"][-1]["res"] == "annul")
+check("finished stage reopened", s25["state"] == "run" and not s25["places"])
+check("final reset with the new winner", not fin["done"] and fin["open"] and old_l in (fin["pa"], fin["pb"]) and old_w not in (fin["pa"], fin["pb"])
+      and fin["tries"][-1]["res"] == "annul" and fin["omt"] == 0)
+check("3rd place gets the old winner", old_w in (b3["pa"], b3["pb"]) and not b3["done"])
+check("pilots told about the change", any(q.get("chat_id") == old_l and "изменил решение" in q.get("text", "") for m, q in calls)
+      and any("пара отменена" in q.get("text", "") for m, q in calls))
+ride(st25, "U2-1", "b"); ride(st25, "B3", "b")
+s25 = S()["stages"][st25]
+check("stage finishes again with new places", s25["state"] == "done" and len(s25["places"]) == 4 and s25["places"][str(old_w)] in (3, 4))
+# перезаезд
+calls.clear(); tap(2, f"sa:{st25}:undo:U2-1:rerun"); fin = bot.mget(S()["stages"][st25], "U2-1")
+check("rerun reopens the pair", not fin["done"] and fin["open"] and S()["stages"][st25]["state"] == "run"
+      and any("перезаезд" in q.get("text", "") for m, q in calls))
+ride(st25, "U2-1", "a"); check("pair decided again after rerun", S()["stages"][st25]["state"] == "done")
+# заезд у судей: организатор сбрасывает его до решения
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:jn"); tap(2, "sd:ok"); st26 = max(S()["stages"], key=int)
+tap(2, f"sj:{st26}:add"); dm(2, "@user11"); tap(2, f"sa:{st26}:open")
+for i in (101, 102):
+    tap(i, f"rg:{st26}")
+tap(2, f"sa:{st26}:close"); tap(2, f"sa:{st26}:br")
+m26 = bot.mget(S()["stages"][st26], "U1-1")
+VN[0] += 1; dm(m26["pa"], video={"file_id": f"ov{VN[0]}", "file_unique_id": f"OV{VN[0]}"}); tap(m26["pa"], "up:lead:a")
+VN[0] += 1; dm(m26["pa"], video={"file_id": f"ov{VN[0]}", "file_unique_id": f"OV{VN[0]}"}); tap(m26["pa"], "up:send")
+c = tap(2, f"sa:{st26}:undo"); check("try at judges listed for undo", f"sa:{st26}:undo:U1-1" in btns(c) and "у судей" in str(c))
+calls.clear(); tap(2, f"sa:{st26}:undo:U1-1:rerun"); m26 = bot.mget(S()["stages"][st26], "U1-1")
+check("try at judges cancelled", m26["tries"][-1]["res"] == "annul" and not m26["done"] and bot.try_open(m26) is None
+      and any(m == "editMessageText" and q.get("chat_id") == 11 and "отменён организатором" in q.get("text", "") for m, q in calls))
+c = tap(11, f"jv:{st26}:U1-1:0:a"); check("judges cannot vote on cancelled try", not bot.mget(S()["stages"][st26], "U1-1")["done"])
+# приложение
+ride_app = bot.app_api({"init": init_for(2), "act": "override", "sid": st26, "mid": "U1-1", "side": "b"}); bot.save_state()
+m26 = bot.mget(S()["stages"][st26], "U1-1")
+check("organizer overrides in app", ride_app["ok"] and m26["done"] and m26["w"] == m26["pb"])
+r_ = bot.app_api({"init": init_for(101), "act": "override", "sid": st26, "mid": "U1-1", "side": "a"}); check("pilot cannot override in app", not r_["ok"])
+d26 = [x for x in bot.public_data()["stages"] if x["id"] == st26][0]
+check("override shown in app data", next(m for m in d26["matches"] if m["id"] == "U1-1")["ovr"]["mode"] == "b")
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)

@@ -1281,11 +1281,12 @@ function openMatch(sid, mid) {
   sheetMatch = [sid, mid];
   hap('light');
   const nm = p => p ? esc(p.nick) : '—';
-  const res = { a: m.a && m.a.nick, b: m.b && m.b.nick, omt: 'OMT', reset: 'сброшено', rej: 'заезд не принят' };
+  const res = { a: m.a && m.a.nick, b: m.b && m.b.nick, omt: 'OMT', reset: 'сброшено', rej: 'заезд не принят', annul: 'отменено организатором' };
   let h = `<div style="color:var(--muted);font-size:13px">${esc(st.title)} · ${esc(m.name)}</div>
     <div class="vs"><div class="${m.w === 'a' ? 'w' : ''}"><b>${nm(m.a)}</b><span class="note">${esc((m.a && m.a.club) || 'соло')}${m.sa ? ' · посев ' + m.sa : ''}</span></div>
     <span class="note">vs</span><div class="${m.w === 'b' ? 'w' : ''}"><b>${nm(m.b)}</b><span class="note">${esc((m.b && m.b.club) || 'соло')}${m.sb ? ' · посев ' + m.sb : ''}</span></div></div>`;
   h += `<div class="note">${m.bye ? 'Автопроход — соперника не было.' : m.done ? (m.manual ? 'Результат поставил организатор.' : 'Пара решена судьями.') : m.judging ? 'Заезд у судей, ждём решения.' : m.live ? 'Пилоты катают — ждём видео.' : locked(st, m) ? `Пара едет в день ${m.day + 1}${st.days[m.day - 1].start ? ' — ' + fmtStart(st.days[m.day - 1].start) : ''}.` : 'Пара ещё не определилась.'}${m.omt ? ` OMT: ${m.omt}.` : ''}</div>`;
+  if (m.ovr) h += `<div class="note" style="margin-top:6px">↩️ Решение судей отменено организатором${m.ovr.by ? ' (' + esc(m.ovr.by) + ')' : ''}: ${m.ovr.mode === 'rerun' ? 'назначен перезаезд' : 'победу отдал организатор'}.</div>`;
   if (m.until && !m.done) {
     const left = Math.round((m.until * 1000 - Date.now()) / 60000);
     h += `<div class="note" style="margin-top:6px">${left > 0 ? 'На заезд осталось ~' + left + ' мин' : 'Время на заезд вышло — решает организатор'}</div>`;
@@ -1305,7 +1306,10 @@ function openMatch(sid, mid) {
   if (ME.org && st.state !== 'draft') {
     h += `<h3>Организатор</h3>`;
     if (m.live && !m.done) h += `<button class="btn small" onclick="act('win','${sid}','${mid}','a')">Победил ${nm(m.a)}</button><button class="btn small" onclick="act('win','${sid}','${mid}','b')">Победил ${nm(m.b)}</button>`;
-    if (m.done && !m.bye) h += `<button class="btn small" style="background:var(--card2)" onclick="act('reset','${sid}','${mid}')">Сбросить результат</button>`;
+    if (m.done && !m.bye) h += `<div class="note" style="margin:4px 0 6px">Отменить решение судей:</div>
+      <button class="btn small" style="background:var(--card2)" onclick="act('reset','${sid}','${mid}')">↩️ Перезаезд</button>`
+      + ['a', 'b'].filter(sd => !(m.w === sd && m.manual)).map(sd => `<button class="btn small" style="background:var(--card2)" onclick="act('override','${sid}','${mid}','${sd}')">Отдать победу ${nm(sd === 'a' ? m.a : m.b)}</button>`).join('');
+    else if (m.judging) h += `<button class="btn small" style="background:var(--card2)" onclick="act('reset','${sid}','${mid}')">↩️ Сбросить заезд у судей</button>`;
     const started = st.matches.some(x => x.tries.length || (x.done && !x.bye));
     if (!started && mid.startsWith('U1-') && st.state === 'run') {
       const seeds = st.matches.filter(x => x.id.startsWith('U1-')).flatMap(x => [x.a, x.b]).filter(Boolean);
@@ -1321,7 +1325,9 @@ function openMatch(sid, mid) {
 }
 function closeSheet() { document.getElementById('sheet').classList.remove('open'); sheetMatch = null; }
 async function act(a, sid, mid, side) {
-  if (a === 'reset' && !confirm('Сбросить результат этой пары?')) return;
+  const later = 'Пары дальше по сетке, которые уже ехали на этом результате, тоже сбросятся.';
+  if (a === 'reset' && !confirm('Отменить решение и назначить перезаезд? ' + later)) return;
+  if (a === 'override' && !confirm('Отдать победу этому пилоту решением организатора? ' + later)) return;
   const r = await api({ act: a, sid, mid, side });
   if (!r.ok) alert('Не получилось: ' + r.error);
   closeSheet(); await load();

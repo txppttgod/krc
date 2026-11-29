@@ -2053,6 +2053,113 @@ def reset_result(st, m, who=None):
     return "ok"
 
 
+def dependents(st, mid):
+    # все пары, куда по цепочке уходит результат этой пары (победитель или проигравший)
+    out, todo = [], [mid]
+    while todo:
+        cur = todo.pop()
+        for x in st["matches"]:
+            if x["id"] not in out and (x["a"].get("m") == cur or x["b"].get("m") == cur):
+                out.append(x["id"])
+                todo.append(x["id"])
+    return out
+
+
+def touched_by(st, m):
+    # зависимые пары, которые уже ехали, решены или открыты — их придётся сбросить
+    return [x for x in (mget(st, d) for d in dependents(st, m["id"])) if not x["bye"] and (x["done"] or x["open"] or x["tries"])]
+
+
+def void_match(m):
+    for t in m["tries"]:
+        if t["res"] in (None, "a", "b"):
+            t["res"] = "annul"
+    pr = m.get("protest")
+    if pr and pr.get("res") is None:
+        pr["res"] = "annul"
+    m.update(done=False, w=None, l=None, bye=False, open=0, manual=False, dec_t=None, omt=0)
+    for k in ("ext", "dlh", "dlw", "ovr"):
+        m.pop(k, None)
+
+
+def annul_result(st, m, mode, who=None):
+    # mode: "rerun" — отменить решение и назначить перезаезд; "a"/"b" — отдать победу этому пилоту
+    if st["state"] not in ("run", "done") or m["bye"] or m["pa"] is None or m["pb"] is None:
+        return "Эту пару отменить нельзя."
+    t_open = try_open(m)
+    if mode not in ("rerun", "a", "b"):
+        return "Непонятное действие."
+    if not m["done"] and not t_open and (mode == "rerun" or not m["open"]):
+        return "По этой паре ещё нет решения и заезд не у судей." if mode == "rerun" else "Эта пара ещё не началась."
+    old_w = m["w"]
+    new_w = None if mode == "rerun" else (m["pa"] if mode == "a" else m["pb"])
+    if m["done"] and new_w is not None and new_w == old_w and m.get("manual"):
+        return "Победа и так у этого пилота."
+    now = int(time.time())
+    voters = {int(j) for t in m["tries"] if t["res"] in (None, "a", "b") for j in t["votes"]}
+    if m["done"] and new_w == old_w:
+        cascade = []  # победитель тот же — дальше по сетке ничего не меняется
+    else:
+        cascade = touched_by(st, m)
+    told = set()
+    for x in cascade:
+        for pl in (x["pa"], x["pb"]):
+            if pl is not None and pl not in told and x["open"]:
+                told.add(pl)
+                send(pl, f"⚠️ {st['title']} · {x['name']}: пара отменена — организатор изменил результат предыдущей пары. "
+                         "Если ты по-прежнему в сетке, новая пара придёт отдельным сообщением.")
+    if cascade or (m["done"] and new_w != old_w):
+        for d in dependents(st, m["id"]):
+            void_match(mget(st, d))
+    if t_open:  # у судей висел заезд — гасим кнопки голосования у всех судей
+        for jj, mmid in t_open["jm"].items():
+            edit(int(jj), mmid, f"↩️ {st['title']} · {m['name']}: этот заезд отменён организатором, голосовать не нужно.")
+    for t in m["tries"]:
+        if t["res"] in (None, "a", "b"):
+            t["res"] = "annul"
+    pr = m.get("protest")
+    if pr and pr.get("res") is None:
+        pr["res"] = "annul"
+    m["ovr"] = {"by": who, "t": now, "mode": mode, "was": old_w}
+    if mode == "rerun":
+        m.update(done=False, w=None, l=None, manual=False, dec_t=None)
+        restart_deadline(m)
+        for pl in (m["pa"], m["pb"]):
+            send(pl, f"⚖️ {st['title']} · {m['name']}: организатор отменил решение судей — перезаезд. "
+                     "Катайте снова и пришлите 2 новых видео.")
+        what = "перезаезд"
+    else:
+        lose = m["pb"] if new_w == m["pa"] else m["pa"]
+        m.update(done=True, w=new_w, l=lose, manual=True, dec_t=now)
+        for pl in (new_w, lose):
+            send(pl, f"⚖️ {st['title']} · {m['name']}: организатор изменил решение — побеждает {nick(new_w)}.")
+        what = f"победа {nick(new_w)}"
+    for j in voters - {m["pa"], m["pb"], who}:
+        send(j, f"ℹ️ {st['title']} · {m['name']}: организатор отменил решение судей ({what}).")
+    if st["state"] == "done":
+        st.update(state="run", places={}, pts={})
+    log(who, f"{st['title']} · {m['name']}: решение отменено — {what}" + (f", сброшено следующих пар: {len(cascade)}" if cascade else ""))
+    advance(st)
+    return "ok"
+
+
+def undo_text(st, m):
+    pa, pb = nick(m["pa"]), nick(m["pb"])
+    t = next((t for t in reversed(m["tries"]) if t["res"] in (None, "a", "b")), None)
+    votes = ", ".join(f"{nick(int(j))} — {choice_name(m, v)}" for j, v in (t or {}).get("votes", {}).items())
+    if m["done"]:
+        now = f"побеждает {nick(m['w'])}" + (" (решение организатора)" if m.get("manual") else f" (судьи: {votes})" if votes else "")
+    else:
+        now = "заезд у судей" + (f", голоса: {votes}" if votes else ", голосов пока нет")
+    cas = touched_by(st, m)
+    warn = ("\n\n⚠️ Если победитель поменяется или будет перезаезд, сбросятся и эти пары (они уже открыты или ехали): "
+            + "; ".join(f"{x['name']} ({nick(x['pa'])} vs {nick(x['pb'])})" for x in cas[:8])
+            + (f" и ещё {len(cas) - 8}" if len(cas) > 8 else "") + ". Их пилоты получат новые пары.") if cas else ""
+    fin = "\n\nЭтап уже завершён — он откроется снова, места и очки пересчитаются после новых решений." if st["state"] == "done" else ""
+    return (f"↩️ {st['title']} · {m['name']}\n{pa} vs {pb}\nСейчас: {now}.{warn}{fin}\n\n"
+            "Что сделать? Решение организатора важнее решения судей.")
+
+
 def swap_seeds(st, a, bb, who=None):
     if st["state"] != "run" or any(m["tries"] or (m["done"] and not m["bye"]) for m in st["matches"]):
         return "Менять пилотов можно только до первого заезда."
@@ -2116,7 +2223,8 @@ def public_data():
             matches.append({"id": m["id"], "name": m["name"], "a": pub_pilot(m["pa"]), "b": pub_pilot(m["pb"]),
                             "sa": seeds.get(m["pa"]), "sb": seeds.get(m["pb"]),
                             "w": "a" if m["w"] is not None and m["w"] == m["pa"] else "b" if m["w"] is not None else None,
-                            "done": m["done"], "bye": m["bye"], "live": bool(m["open"] and not m["done"]), "dt": m.get("dec_t"), "day": day_of(st, m) if st.get("days") else 0,
+                            "done": m["done"], "bye": m["bye"], "live": bool(m["open"] and not m["done"]), "dt": m.get("dec_t"),
+                            "ovr": {"mode": m["ovr"]["mode"], "by": nick(m["ovr"]["by"]) if m["ovr"].get("by") else "организатор"} if m.get("ovr") else None, "day": day_of(st, m) if st.get("days") else 0,
                             "judging": bool(try_open(m)) and not m["done"], "omt": m["omt"], "tries": tries, "manual": m.get("manual", False),
                             "picks": [sum(1 for v in pk.values() if v == "a"), sum(1 for v in pk.values() if v == "b")],
                             "pick_open": bool(pick_open(st, m)),
@@ -2407,6 +2515,8 @@ def stage_menu(uid, st):
     if s in ("draft", "reg", "qual", "run"):
         rows.append([b("🕒 Расписание", f"sa:{sid}:sched"), b("⛔ Дисквалификация", f"sa:{sid}:dsql")] if s != "draft" else
                     [b("🕒 Расписание", f"sa:{sid}:sched")])
+    if s in ("run", "done") and any((m["done"] and not m["bye"]) or try_open(m) for m in st["matches"]):
+        rows.append([b("↩️ Отменить решение", f"sa:{sid}:undo")])
     if s in ("run", "done"):
         rows.append([b("⬇️ Итоги таблицей", f"sa:{sid}:csv")])
     rows.append([b("⬅️ Назад", "m:org")])
@@ -3497,6 +3607,31 @@ def stage_action(cq, uid, st, act, extra):
         user(uid).pop("up", None)
         return send(uid, f"🎥 {m['name']}: {nick(m['pa'])} vs {nick(m['pb'])}.\nПришли 2 видео заезда (в тестовом этапе подойдут любые) — "
                          "дальше как у пилотов: кто ведёт, «Отправить судьям». Отмена — /cancel.")
+    if act == "undo" and s in ("run", "done"):
+        sid = st["id"]
+        if not extra:
+            answer(cq)
+            ms = [m for m in st["matches"] if not m["bye"] and m["pa"] is not None and m["pb"] is not None
+                  and (m["done"] or try_open(m))]
+            ms.sort(key=lambda m: (not try_open(m), -(m.get("dec_t") or 0)))
+            if not ms:
+                return send(uid, "Решений пока нет.", kb([[b("⬅️ К этапу", f"sm:{sid}")]]))
+            lbl = lambda m: (f"{m['name']}: " + (f"{nick(m['pa'])}{' ✓' if m['w'] == m['pa'] else ''} vs {nick(m['pb'])}{' ✓' if m['w'] == m['pb'] else ''}"
+                                                if m["done"] else f"{nick(m['pa'])} vs {nick(m['pb'])} · у судей"))
+            return send(uid, "↩️ Какое решение отменить? Сверху — заезды у судей, ниже — последние решения (✓ — победитель).",
+                        kb([[b(lbl(m)[:60], f"sa:{sid}:undo:{m['id']}")] for m in ms[:30]] + [[b("⬅️ К этапу", f"sm:{sid}")]]))
+        m = mget(st, extra[0])
+        if not m:
+            return answer(cq, "Пары нет.", True)
+        if len(extra) == 1:
+            answer(cq)
+            return send(uid, undo_text(st, m), kb([
+                [b("🔁 Отменить и назначить перезаезд", f"sa:{sid}:undo:{m['id']}:rerun")],
+                [b(f"🏁 Победа {nick(m['pa'])}", f"sa:{sid}:undo:{m['id']}:a"), b(f"🏁 Победа {nick(m['pb'])}", f"sa:{sid}:undo:{m['id']}:b")],
+                [b("⬅️ К списку", f"sa:{sid}:undo")]]))
+        res = annul_result(st, m, extra[1], uid)
+        answer(cq, "Готово — решение отменено" if res == "ok" else res, True)
+        return stage_menu(uid, st) if res == "ok" else None
     if act == "days":
         answer(cq)
         return days_menu(uid, st)
@@ -3663,7 +3798,12 @@ def app_api(req):
         m = mget(st, req.get("mid"))
         if not m:
             return {"ok": False, "error": "Пары нет"}
-        res = set_result(st, m, req.get("side"), uid) if act == "win" else reset_result(st, m, uid)
+        res = set_result(st, m, req.get("side"), uid) if act == "win" else annul_result(st, m, "rerun", uid)
+    elif act == "override":
+        m = mget(st, req.get("mid"))
+        if not m:
+            return {"ok": False, "error": "Пары нет"}
+        res = annul_result(st, m, req.get("side"), uid)
     elif act == "swap":
         res = swap_seeds(st, uid_by_pid(req.get("a")), uid_by_pid(req.get("b")), uid)
     else:
