@@ -860,7 +860,7 @@ const link = (text, arg, cls = 'btn') => `<a class="${cls}" href="#" onclick="op
 
 // Данные: сразу из сохранённых на телефоне, затем копия из хранилища (не засыпает) и свежие от бота.
 // Бесплатный сервер бота засыпает без дела и просыпается до минуты — приложение при этом не пустеет.
-const SNAP_URL = '';
+const SNAP_URL = 'https://ronrgztrgqbdjsiwmnzu.supabase.co/storage/v1/object/public/krc-public/data.json';
 const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
 const hhmm = t => new Date(t * 1000).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
