@@ -2281,6 +2281,7 @@ def public_data():
     content = {k: {"text": v.get("text", ""), "photos": [ph["k"] for ph in v.get("photos", [])]} for k, v in S["content"].items()}
     return {"title": TITLE, "bot": BOT_USERNAME, "stages": stages, "pilots": pilots, "clubs": clubs, "content": content,
             "points": S["points"], "club_max": CLUB_MAX, "season": S["season"], "seasons": S["seasons"][::-1],
+            "snap": SNAP_URL, "ts": int(time.time()),
             "mvp": {"open": mvp_open(), "until": (S.get("mvp") or {}).get("until"), "n": len((S.get("mvp") or {}).get("votes", {})) if mvp_open() else 0,
                     "riders": [pilot(x)["pid"] for x in season_riders() if pilot(x)] if mvp_open() else []},
             "news": S["news"][:10], "car_rules": S.get("car_rules") or CAR_RULES,
@@ -3811,6 +3812,75 @@ def app_api(req):
     return {"ok": res == "ok", "error": None if res == "ok" else res}
 
 
+# ---------- Копия данных для приложения и расписание пробуждений ----------
+# Бесплатный Render засыпает через 15 минут без запросов. Чтобы приложение открывалось сразу, бот кладёт копию
+# публичных данных в Supabase Storage (не засыпает), а GitHub Actions по этой копии будит бота только когда нужно:
+# пока идут пары и перед запланированными событиями. Остальное время бот спит и не тратит бесплатные часы.
+SNAP_BUCKET, SNAP_FILE = "krc-public", "data.json"
+SNAP_URL = f"{SB_URL}/storage/v1/object/public/{SNAP_BUCKET}/{SNAP_FILE}" if SB_URL else ""
+QUIET = (2, 9)  # с 02:00 до 09:00 МСК не держим бота бодрствующим ради идущих пар
+_snap = {"h": None, "t": 0}
+
+
+def wake_plan(now):
+    # окна [с, до], когда бот должен не спать, и «занят ли» он сейчас
+    win = []
+    for st in stage_list(["reg", "qual", "run"]):
+        times = [st.get("start")] + [x.get("start") for x in st.get("days") or []]
+        for t0 in times:
+            if t0 and t0 > now - 3600:
+                win.append([int(t0 - 86400), int(t0 - 82800)])  # напоминание «завтра старт»
+                win.append([int(t0 - 4200), int(t0 + 1200)])    # за час до старта и сам старт
+    busy = False
+    for st in stage_list(["qual", "run"]):
+        if st["state"] == "qual" and any(r["st"] == "wait" for r in st["qruns"].values()):
+            busy = True
+        if st["state"] == "run" and any(m["open"] and not m["done"] and not m["bye"] for m in st["matches"]):
+            busy = True
+    return {"windows": sorted(win), "busy": busy, "quiet": list(QUIET)}
+
+
+def snap_payload(now, force=False):
+    # готовит копию (под замком), если данные поменялись или прошло 30 минут; иначе None
+    if not (DB_OK and SNAP_URL):
+        return None
+    data = public_data()
+    data.pop("ts", None)
+    h = hashlib.sha1(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    if not force and h == _snap["h"] and now - _snap["t"] < 1800:
+        return None
+    data["ts"], data["wake"] = int(now), wake_plan(now)
+    return h, json.dumps(data, ensure_ascii=False).encode()
+
+
+def snap_upload(pay, now):
+    # выкладывает копию в Supabase Storage (без замка — бот в это время отвечает)
+    h, raw = pay
+    url = f"{SB_URL}/storage/v1/object/{SNAP_BUCKET}/{SNAP_FILE}"
+    hd = {"apikey": SB_KEY, "Content-Type": "application/json", "x-upsert": "true", "cache-control": "max-age=10"}
+    if SB_KEY.startswith("eyJ"):  # старый формат ключа (JWT) хранилище ждёт ещё и в Authorization
+        hd["Authorization"] = f"Bearer {SB_KEY}"
+    try:
+        r = requests.post(url, headers=hd, data=raw, timeout=20)
+        if r.status_code in (400, 404) and "not found" in r.text.lower():  # корзины ещё нет — создаём (публичную)
+            requests.post(f"{SB_URL}/storage/v1/bucket", headers={k: v for k, v in hd.items() if k != "x-upsert"},
+                          json={"id": SNAP_BUCKET, "name": SNAP_BUCKET, "public": True}, timeout=20)
+            r = requests.post(url, headers=hd, data=raw, timeout=20)
+        if r.status_code >= 300:
+            print(f"Копия данных не выложена: HTTP {r.status_code} {r.text[:200]}")
+            return False
+    except Exception as e:
+        print("Копия данных не выложена:", e)
+        return False
+    _snap.update(h=h, t=now)
+    return True
+
+
+def snap_push(now, force=False):
+    pay = snap_payload(now, force)
+    return snap_upload(pay, now) if pay else False
+
+
 # ---------- Напоминания судьям и самопинг ----------
 _auto = {"ping": 0}
 
@@ -3917,6 +3987,9 @@ def scheduler_loop():
                     save_state()
                 if DB_OK and (remind_judges(now) | deadlines(now) | stage_reminders(now) | duel_tick(now) | ach_sweep(now)):
                     save_state()
+                pay = snap_payload(now)
+            if pay:
+                snap_upload(pay, now)
         except Exception as e:
             print("Ошибка планировщика:", repr(e))
         time.sleep(60)
@@ -4016,6 +4089,12 @@ class Handler(BaseHTTPRequestHandler):
             save_state()
 
     def do_GET(self):
+        if self.path.startswith("/ping"):
+            self.send_response(200)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(b"ok")
+            return
         if self.path.startswith("/data"):
             with LOCK:
                 load_state()

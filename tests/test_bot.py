@@ -26,7 +26,13 @@ BAD_KB = []
 PHOTOS = []
 
 
+STORAGE = {}
+
+
 def fake_post(url, json=None, **kw):
+    if "/storage/v1/" in url:  # копия данных для приложения
+        STORAGE[url] = kw.get("data") if kw.get("data") is not None else json
+        return Resp({"Key": url}, 200)
     if "supabase" in url:
         DB["data"] = json["data"]
         return Resp(None, 201)
@@ -1279,6 +1285,28 @@ check("organizer overrides in app", ride_app["ok"] and m26["done"] and m26["w"] 
 r_ = bot.app_api({"init": init_for(101), "act": "override", "sid": st26, "mid": "U1-1", "side": "a"}); check("pilot cannot override in app", not r_["ok"])
 d26 = [x for x in bot.public_data()["stages"] if x["id"] == st26][0]
 check("override shown in app data", next(m for m in d26["matches"] if m["id"] == "U1-1")["ovr"]["mode"] == "b")
+# ---------- копия данных в хранилище и будильник ----------
+import json as _json
+STORAGE.clear()
+bot.load_state()
+check("snapshot uploaded", bot.snap_push(time.time(), force=True) and any(u.endswith("/krc-public/data.json") for u in STORAGE))
+snap = _json.loads(next(v for u, v in STORAGE.items() if u.endswith("/krc-public/data.json")))
+check("snapshot has data and wake plan", snap["stages"] and snap["ts"] and "windows" in snap["wake"] and "busy" in snap["wake"])
+STORAGE.clear(); check("no re-upload without changes", not bot.snap_push(time.time()) and not STORAGE)
+pd_ = bot.public_data(); check("app learns snapshot address", pd_["snap"].endswith("/storage/v1/object/public/krc-public/data.json") and pd_["ts"])
+t0 = time.time()
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:ok"); st27 = max(S()["stages"], key=int); tap(2, f"sa:{st27}:open")
+bot.load_state(); bot.S["stages"][st27]["start"] = t0 + 2 * 3600; bot.S["stages"][st27]["days"] = [{"top": 4, "start": t0 + 26 * 3600}]; bot.save_state()
+bot.load_state(); plan = bot.wake_plan(t0)
+w0 = [int(t0 + 2 * 3600 - 4200), int(t0 + 2 * 3600 + 1200)]
+check("wake before stage start", w0 in plan["windows"] and [int(t0 + 2 * 3600 - 86400), int(t0 + 2 * 3600 - 82800)] in plan["windows"])
+check("wake before next stage day", [int(t0 + 26 * 3600 - 4200), int(t0 + 26 * 3600 + 1200)] in plan["windows"])
+for u_ in (101, 102):
+    tap(u_, f"rg:{st27}")
+tap(2, f"sa:{st27}:close"); tap(2, f"sa:{st27}:br"); bot.load_state()
+check("busy while pairs ride", bot.wake_plan(time.time())["busy"])
+run_all(st27); bot.load_state(); check("not busy when stage is over", not bot.wake_plan(time.time())["busy"])
+STORAGE.clear(); check("changed data re-uploaded", bot.snap_push(time.time()) and STORAGE)
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)

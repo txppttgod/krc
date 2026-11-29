@@ -1,0 +1,54 @@
+# Будильник бота. Бесплатный Render усыпляет бота через 15 минут без запросов, а бесплатные часы Render
+# общие с клубным ботом — держать его бодрым круглые сутки нельзя. Поэтому раз в 10 минут смотрим расписание
+# в публичной копии данных (её выкладывает сам бот) и будим его, только когда нужно:
+#   • идут пары или заезды у судей (кроме 02:00–09:00 МСК),
+#   • за 70 минут до старта этапа или дня этапа и на сам старт (напоминания, открытие дня),
+#   • за сутки до старта на час (напоминание «завтра старт»).
+name: Будильник бота
+
+on:
+  schedule:
+    - cron: "3,13,23,33,43,53 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: index.html
+          sparse-checkout-cone-mode: false
+      - name: Разбудить бота, если пора
+        run: |
+          python3 - <<'EOF'
+          import json, re, time, urllib.request
+          html = open("index.html", encoding="utf-8").read()
+          snap = re.search(r"const SNAP_URL = '([^']*)'", html).group(1)
+          bot = re.search(r"\|\| '(https://[^']+)'\)\.replace", html).group(1)
+          if not snap:
+              raise SystemExit("Адрес копии данных не задан (SNAP_URL в index.html) — будить не по чему.")
+          try:
+              d = json.load(urllib.request.urlopen(f"{snap}?t={int(time.time())}", timeout=30))
+          except Exception as e:
+              raise SystemExit(f"Копия данных недоступна: {e}")
+          now = time.time()
+          w = d.get("wake") or {}
+          q = w.get("quiet") or [2, 9]
+          h = time.gmtime(now + 3 * 3600).tm_hour
+          why = ""
+          if any(a <= now <= b for a, b in w.get("windows", [])):
+              why = "скоро событие этапа"
+          elif w.get("busy") and not (q[0] <= h < q[1]):
+              why = "идут пары"
+          if not why:
+              print(f"Будить не нужно (копия от {time.strftime('%d.%m %H:%M', time.gmtime(d.get('ts', 0) + 3 * 3600))} МСК).")
+              raise SystemExit(0)
+          t0 = time.time()
+          r = urllib.request.urlopen(f"{bot}/ping", timeout=120).read()
+          print(f"Разбудил бота ({why}) за {time.time() - t0:.0f} с: {r[:20]!r}")
+          EOF

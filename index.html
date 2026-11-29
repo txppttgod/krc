@@ -858,30 +858,67 @@ function regBlock(st) {
 }
 const link = (text, arg, cls = 'btn') => `<a class="${cls}" href="#" onclick="openTg('${tme(arg)}');return false">${text}</a>`;
 
-async function load() {
-  document.getElementById('status').textContent = 'загрузка…';
-  const rb = document.getElementById('rfbtn'); rb.classList.add('spin');
-  const first = !D;
-  try {
-    const r = await fetch(Q.get('data') || BOT_URL + '/data?t=' + Date.now(), { cache: 'no-store' });
-    D = await r.json();
-    document.getElementById('status').textContent = (D.season ? D.season.name + ' · ' : '') + 'обновлено в ' + new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-  } catch (e) {
-    document.getElementById('status').textContent = 'нет связи с ботом — обнови через минуту';
-    rb.classList.remove('spin');
-    if (!D) return;
-  }
-  rb.classList.remove('spin');
+// Данные: сразу из сохранённых на телефоне, затем копия из хранилища (не засыпает) и свежие от бота.
+// Бесплатный сервер бота засыпает без дела и просыпается до минуты — приложение при этом не пустеет.
+const SNAP_URL = '';
+const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+const hhmm = t => new Date(t * 1000).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+function setStatus(t) { document.getElementById('status').textContent = (D && D.season ? D.season.name + ' · ' : '') + t; }
+function fetchJSON(url, ms) {
+  const c = new AbortController(), tm = setTimeout(() => c.abort(), ms);
+  return fetch(url, { cache: 'no-store', signal: c.signal }).then(r => { clearTimeout(tm); if (!r.ok) throw new Error(r.status); return r.json(); });
+}
+let entered = false;
+function useData(d) {
+  if (!d || !d.stages) return false;
+  if (D && D.ts && d.ts && d.ts < D.ts) return false;  // не показываем данные старее уже видимых
+  D = d;
+  lsSet('krc_cache', JSON.stringify(d));
+  if (d.snap) lsSet('krc_snap', d.snap);
   render();
-  if (first) enter(cur);
+  if (!entered) { entered = true; enter(cur); }
+  return true;
+}
+async function load() {
+  const rb = document.getElementById('rfbtn'); rb.classList.add('spin');
+  if (Q.get('data')) {  // локальная проверка с файлом данных
+    try { useData(await fetchJSON(Q.get('data'), 15000)); setStatus('обновлено в ' + hhmm(Date.now() / 1000)); } catch (e) { setStatus('нет данных'); }
+    rb.classList.remove('spin'); return;
+  }
+  if (!D) {  // мгновенно — то, что видели в прошлый раз
+    try { const c = JSON.parse(lsGet('krc_cache') || 'null'); if (c && c.stages) { useData(c); setStatus('данные от ' + hhmm(c.ts || 0) + ' · обновляю…'); } } catch (e) {}
+    if (!D) document.getElementById('status').textContent = 'загрузка…';
+  }
+  let liveDone = false;
+  const snapUrl = SNAP_URL || (D && D.snap) || lsGet('krc_snap') || '';
+  const trySnap = () => snapUrl && fetchJSON(snapUrl + '?t=' + Date.now(), 15000)
+    .then(d => { if (!liveDone && useData(d)) setStatus('данные от ' + hhmm(d.ts) + ' · бот просыпается…'); }).catch(() => {});
+  if (!D || !D.ts || Date.now() / 1000 - D.ts > 60) trySnap();
+  const slow = setTimeout(() => { if (!liveDone) setStatus(D ? 'бот просыпается — данные могут отставать на минуту…' : 'бот просыпается — до минуты…'); }, 2500);
+  try {
+    const d = await fetchJSON(BOT_URL + '/data?t=' + Date.now(), 75000);
+    liveDone = true;
+    useData(d);
+    setStatus('обновлено в ' + hhmm(Date.now() / 1000));
+  } catch (e) {
+    liveDone = true;
+    if (D) setStatus('бот не ответил — показаны данные от ' + hhmm(D.ts || 0));
+    else document.getElementById('status').textContent = 'нет связи с ботом — обнови через минуту';
+  }
+  clearTimeout(slow);
+  rb.classList.remove('spin');
 }
 async function loadMe() {
   if (!TG) return;
   try { const r = await api({ act: 'me' }); if (r.ok) { ME = r; render(); } } catch (e) {}
 }
 async function api(body) {
-  const r = await fetch(BOT_URL + '/api', { method: 'POST', body: JSON.stringify(Object.assign({ init: TG ? TG.initData : '' }, body)) });
-  return r.json();
+  const slow = setTimeout(() => setStatus('бот просыпается — действие выполнится через несколько секунд…'), 2500);
+  try {
+    const r = await fetch(BOT_URL + '/api', { method: 'POST', body: JSON.stringify(Object.assign({ init: TG ? TG.initData : '' }, body)) });
+    return await r.json();
+  } finally { clearTimeout(slow); }
 }
 function render() {
   if (!D) return;
