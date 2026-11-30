@@ -343,12 +343,17 @@ check("club points = sum of members", bot.club_points(cid) == sum(tot.get(str(u)
 
 # ---------- переходы между клубами ----------
 bot.load_state()
-mover = next(u for u in S()["clubs"][cid]["members"] if bot.season_points().get(str(u), 0) > 0)
+c = tap(101, "cl:ok:" + str(cid2)); check("captain cannot move without handing over", 101 in S()["clubs"][cid]["members"])
+mover = next(u for u in S()["clubs"][cid]["members"] if bot.season_points().get(str(u), 0) > 0 and u != S()["clubs"][cid]["leader"])
 mp = bot.season_points()[str(mover)]
 before1, before2 = bot.club_points(cid), bot.club_points(cid2)
 tap(110, "cl:add"); dm(110, f"@user{mover}")
 c = tap(mover, f"cl:ok:{cid2}")
-check("transfer with points needs organizer", "одобрении" in texts(c) and mover in S()["clubs"][cid]["members"]
+check("transfer waits for current captain", "ждёт решения капитана" in str(c) and mover in S()["clubs"][cid]["members"]
+      and any(f"cl:mvok:{mover}" == x for x in btns(c)))
+c = tap(110, f"cl:mvok:{mover}"); check("other captain cannot release", mover in S()["clubs"][cid]["members"] and str(mover) in S().get("moves", {}))
+c = tap(101, f"cl:mvok:{mover}")
+check("transfer with points needs organizer", mover in S()["clubs"][cid]["members"]
       and any(f"tr:{mover}:{cid2}:ok" == x for x in btns(c)))
 c = tap(2, f"tr:{mover}:{cid2}:ok")
 bot.load_state()
@@ -446,7 +451,8 @@ c = dm(150, "/start tz_9_q"); check("unknown stage deep link safe", True)
 
 # ---------- организатор удаляет клуб ----------
 c = tap(124, "oc:list"); check("non-org cannot list clubs for deletion", "для организаторов" in texts(c))
-c = tap(2, "oc:list"); check("org sees clubs to delete", f"oc:ask:{cid2}" in btns(c))
+c = tap(2, "oc:list"); check("org sees clubs list", f"oc:card:{cid2}" in btns(c))
+c = tap(2, f"oc:card:{cid2}"); check("club card has delete", f"oc:ask:{cid2}" in btns(c) and f"oc:cap:{cid2}" in btns(c))
 c = tap(2, f"oc:ask:{cid2}"); check("delete asks confirmation", f"oc:del:{cid2}" in btns(c) and cid2 in S()["clubs"])
 members2 = list(S()["clubs"][cid2]["members"])
 pts_before = bot.season_points()
@@ -1365,7 +1371,7 @@ r_ = bot.app_api({"init": init_for(ldr), "act": "club_save", "cid": cid, "tag": 
 pg = S()["clubs"][cid]["page"]
 check("captain saves club page", r_["ok"] and pg["tag"] == "KHR" and pg["color"] == "#3d8bfd" and pg["recruit"]
       and pg["links"][0]["u"] == "https://t.me/khr_club" and pg["links"][1]["u"].startswith("https://youtube.com"))
-mem_ = S()["clubs"][cid]["members"][0]
+mem_ = next(x for x in S()["clubs"][cid]["members"] if x != ldr)
 r_ = bot.app_api({"init": init_for(mem_), "act": "club_save", "cid": cid, "tag": "X"}); check("member cannot edit page", not r_["ok"])
 r_ = bot.app_api({"init": init_for(ldr), "act": "club_save", "cid": cid, "links": [{"t": "плохая", "u": "javascript:alert(1)"}]})
 check("bad link refused", not r_["ok"] and "ссылк" in r_["error"])
@@ -1424,6 +1430,77 @@ r_ = http_post("/api", {"act": "club_img", "init": init_for(mem_), "cid": cid, "
 check("HTTP upload refused for non-captain", r_ and not r_["ok"] and "капитан" in r_["error"])
 r_ = http_post("/api", {"act": "club_img", "init": init_for(ldr), "cid": cid, "kind": "cover", "clear": True})
 check("cover cleared through HTTP", r_ and r_["ok"] and "cover" not in S()["clubs"][cid]["page"])
+# ---------- управление клубами: организатор и передача капитанства ----------
+bot.load_state()
+ldr0 = S()["clubs"][cid]["leader"]
+mates = [x for x in S()["clubs"][cid]["members"] if x != ldr0]
+x1, x2 = mates[0], mates[1]
+c = tap(x1, f"oc:capok:{cid}:{x1}"); check("pilot cannot use organizer club tools", S()["clubs"][cid]["leader"] == ldr0)
+c = tap(2, f"oc:card:{cid}")
+check("organizer club card", all(f"oc:{a}:{cid}" in btns(c) for a in ("cap", "ren", "add", "rmm", "ask")) and "Капитан" in texts(c))
+c = tap(2, f"oc:cap:{cid}"); check("organizer picks new captain from roster", f"oc:capp:{cid}:{x1}" in btns(c))
+c = tap(2, f"oc:capp:{cid}:{x1}"); check("organizer confirms transfer", f"oc:capok:{cid}:{x1}" in btns(c) and "сразу" in texts(c))
+calls.clear(); tap(2, f"oc:capok:{cid}:{x1}")
+check("organizer transferred captaincy", S()["clubs"][cid]["leader"] == x1
+      and any(q.get("chat_id") == x1 and "Теперь ты капитан" in q.get("text", "") for m, q in calls)
+      and any(q.get("chat_id") == ldr0 and "капитан клуба" in q.get("text", "").lower() for m, q in calls))
+check("app shows new captain", next(c_ for c_ in bot.public_data()["clubs"] if c_["id"] == cid)["leader"] == S()["pilots"][str(x1)]["nick"])
+solo2 = next(int(u) for u, p_ in S()["pilots"].items() if not p_.get("club") and not p_.get("bot") and u not in S()["banned"])
+tap(solo2, "cl:new"); dm(solo2, "Night Shift"); ns = next(k for k, v in S()["clubs"].items() if v["name"] == "Night Shift")
+tap(2, f"oc:capok:{cid}:{solo2}"); check("cannot make captain of two clubs", S()["clubs"][cid]["leader"] == x1)
+tap(2, f"oc:ren:{cid}"); c = dm(2, "Night Shift"); check("rename to taken name refused", "не занятое" in texts(c))
+c = dm(2, "Khinkali Racing"); check("organizer renames club", S()["clubs"][cid]["name"] == "Khinkali Racing")
+solo3 = next(int(u) for u, p_ in S()["pilots"].items() if not p_.get("club") and not p_.get("bot") and u not in S()["banned"] and int(u) != solo2)
+tap(2, f"oc:add:{cid}"); c = dm(2, S()["pilots"][str(solo3)]["nick"]); check("organizer adds pilot by nick", solo3 in S()["clubs"][cid]["members"])
+c = tap(2, f"oc:rmm:{cid}"); check("captain not in removal list", f"oc:rmp:{cid}:{x1}" not in btns(c) and f"oc:rmp:{cid}:{solo3}" in btns(c))
+tap(2, f"oc:rmp:{cid}:{x1}"); check("captain cannot be removed", x1 in S()["clubs"][cid]["members"])
+tap(2, f"oc:rmp:{cid}:{solo3}"); check("organizer removes pilot", solo3 not in S()["clubs"][cid]["members"] and S()["pilots"][str(solo3)]["club"] is None)
+# капитан передаёт клуб сам — через предупреждения и согласие
+c = tap(x1, "m:club"); check("captain sees transfer button", "cl:cap" in btns(c))
+c = tap(x1, "cl:cap"); check("captain picks from roster", f"cl:cap1:{x2}" in btns(c))
+c = tap(x1, f"cl:cap1:{solo2}"); check("only roster members", "нет в составе" in str(c))
+c = tap(x1, f"cl:cap1:{x2}"); check("first warning", "Предупреждение 1 из 2" in texts(c) and f"cl:cap2:{x2}" in btns(c))
+c = tap(x1, f"cl:cap2:{x2}"); check("second warning asks club name", "Предупреждение 2 из 2" in texts(c) and "Khinkali Racing" in texts(c))
+c = dm(x1, "khinkali"); check("wrong name cancels", "не совпало" in texts(c) and S()["clubs"][cid]["leader"] == x1 and not S()["clubs"][cid].get("cap"))
+tap(x1, f"cl:cap2:{x2}"); calls.clear(); c = dm(x1, "khinkali racing")
+check("offer sent to new captain", S()["clubs"][cid]["cap"]["to"] == x2 and any(q.get("chat_id") == x2 and f"cl:capa:{cid}" in str(q) for m, q in calls))
+check("still captain until accepted", S()["clubs"][cid]["leader"] == x1)
+c = tap(solo2, f"cl:capa:{cid}"); check("only the chosen pilot can accept", S()["clubs"][cid]["leader"] == x1)
+calls.clear(); tap(x2, f"cl:capd:{cid}")
+check("decline keeps captain", S()["clubs"][cid]["leader"] == x1 and not S()["clubs"][cid].get("cap")
+      and any(q.get("chat_id") == x1 and "отказался" in q.get("text", "") for m, q in calls))
+tap(x1, f"cl:cap2:{x2}"); dm(x1, "Khinkali Racing")
+c = tap(x1, "m:club"); check("captain can cancel pending transfer", "cl:capc" in btns(c))
+calls.clear(); tap(x2, f"cl:capa:{cid}")
+check("accepted: new captain", S()["clubs"][cid]["leader"] == x2 and not S()["clubs"][cid].get("cap"))
+c = tap(x1, "m:club"); check("old captain is regular member now", "cl:leave" in btns(c) and "cl:add" not in btns(c))
+tap(x2, "cl:cap"); tap(x2, f"cl:cap2:{x1}"); dm(x2, "Khinkali Racing")
+tap(2, f"oc:capok:{cid}:{mates[2]}")
+c = tap(x1, f"cl:capa:{cid}"); check("offer void after organizer decision", S()["clubs"][cid]["leader"] == mates[2] and "не действует" in str(c))
+# ---------- переход из клуба в клуб только с согласия пилота и его капитана ----------
+bot.load_state()
+capA, capB = S()["clubs"][cid]["leader"], S()["clubs"][ns]["leader"]
+pts_ = bot.season_points()
+P = next(x for x in S()["clubs"][cid]["members"] if x != capA and not pts_.get(str(x)))
+tap(capB, "cl:add"); calls.clear(); c = dm(capB, S()["pilots"][str(P)]["nick"])
+check("invite warns about current captain", any(q.get("chat_id") == P and "одобрить его капитан" in q.get("text", "") for m, q in calls))
+calls.clear(); c = tap(P, f"cl:ok:{ns}")
+check("pilot not taken by invite alone", P in S()["clubs"][cid]["members"] and P not in S()["clubs"][ns]["members"]
+      and any(q.get("chat_id") == capA and f"cl:mvok:{P}" in str(q) for m, q in calls))
+c = tap(capB, f"cl:mvok:{P}"); check("new club captain cannot release", P in S()["clubs"][cid]["members"])
+calls.clear(); tap(capA, f"cl:mvno:{P}")
+check("current captain declines", P in S()["clubs"][cid]["members"] and str(P) not in S().get("moves", {})
+      and any(q.get("chat_id") == P and "не отпустил" in q.get("text", "") for m, q in calls))
+c = tap(capA, f"cl:mvok:{P}"); check("stale release ignored", "не актуален" in str(c) and P in S()["clubs"][cid]["members"])
+tap(P, f"cl:ok:{ns}"); c = tap(P, "m:club"); check("pilot sees pending move and can cancel", "cl:mvx" in btns(c))
+tap(P, "cl:mvx"); check("pilot cancels move", str(P) not in S().get("moves", {}) and P in S()["clubs"][cid]["members"])
+tap(P, f"cl:ok:{ns}"); calls.clear(); tap(capA, f"cl:mvok:{P}")
+check("released pilot moves", P in S()["clubs"][ns]["members"] and P not in S()["clubs"][cid]["members"] and S()["pilots"][str(P)]["club"] == ns)
+# заявка «Хочу в клуб» из чужого клуба — тоже через капитана текущего клуба
+bot.app_api({"init": init_for(capA), "act": "club_save", "cid": cid, "tag": "KHR", "recruit": True}); bot.save_state()
+dm(P, f"/start joinc_{cid}"); tap(P, f"cl:req:{cid}"); calls.clear(); tap(capA, f"cl:acc:{cid}:{P}")
+check("accepted request still needs current captain", P in S()["clubs"][ns]["members"] and any(q.get("chat_id") == capB and f"cl:mvok:{P}" in str(q) for m, q in calls))
+tap(capB, f"cl:mvok:{P}"); check("request move completes after release", P in S()["clubs"][cid]["members"] and P not in S()["clubs"][ns]["members"])
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)

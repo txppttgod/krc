@@ -2550,6 +2550,35 @@ def card_menu(uid):
          kb([[b("🔢 Номер", "m:num"), b("🚗 Машина", "m:car")], [b("📸 Фото машины", "m:pphoto"), b("📏 Вес и колёса", "m:spec")]]))
 
 
+CAP_TTL = 259200  # сколько ждёт ответа предложение стать капитаном
+
+
+def club_transfer(c, to, who, by_org=False):
+    # передаёт клуб новому капитану; у пилота может быть только один клуб, где он капитан
+    old = c["leader"]
+    if to == old:
+        return "Он и так капитан."
+    if not pilot(to):
+        return "Это не пилот чемпионата."
+    other = next((x for x in S["clubs"].values() if x["leader"] == to and x["id"] != c["id"]), None)
+    if other:
+        return f"{nick(to)} уже капитан клуба {other['name']} — капитаном можно быть только в одном клубе."
+    if to not in c["members"]:
+        old_club = S["clubs"].get(pilot(to).get("club"))
+        if old_club:
+            old_club["members"] = [u for u in old_club["members"] if u != to]
+        c["members"].append(to)
+        pilot(to)["club"] = c["id"]
+    c["leader"] = to
+    c.pop("cap", None)
+    log(who, f"клуб {c['name']}: капитан {nick(old)} → {nick(to)}" + (" (решение организатора)" if by_org else ""))
+    send(to, f"👑 Теперь ты капитан клуба {c['name']}." + (" Так решил организатор." if by_org else f" Права передал {nick(old)}.")
+         + " Управление клубом — /club.")
+    send(old, f"👑 Капитан клуба {c['name']} теперь {nick(to)}." + (" Так решил организатор." if by_org else "")
+         + (" Ты остаёшься в составе обычным пилотом." if old in c["members"] else ""))
+    return "ok"
+
+
 def club_page_btn(c, text):
     # кнопка открывает страницу клуба в приложении (без адреса приложения — не показываем)
     return {"text": text, "web_app": {"url": f"{APP_URL}?club={c['id']}"}} if APP_URL else None
@@ -2566,15 +2595,62 @@ def club_menu(uid):
         if uid not in own["members"]:
             rows.append([b("➕ Добавить себя", "cl:me")])
         rows.append([club_page_btn(own, "🎨 Страница клуба: оформить")])
+        cap = own.get("cap")
+        if cap and time.time() - cap["t"] < CAP_TTL:
+            rows.append([b(f"↩️ Отменить передачу клуба ({nick(cap['to'])})", "cl:capc")])
+        elif any(x != uid for x in own["members"]):
+            rows.append([b("👑 Передать капитанство", "cl:cap")])
         send(uid, f"👥 Клуб {own['name']} (ты капитан) · пилотов: {len(own['members'])}\n" + ("\n".join(lines) or "Пока пусто")
              + f"\n\nОчки клуба: {club_points(own['id'], tot)}", kb(rows))
         return
     if c:
-        send(uid, f"👥 Ты в клубе {c['name']} (капитан {nick(c['leader'])}).",
-             kb([[club_page_btn(c, "📄 Страница клуба")], [b("🚪 Выйти из клуба", "cl:leave")]]))
+        mv = S.get("moves", {}).get(str(uid))
+        to = S["clubs"].get(mv["to"]) if mv and time.time() - mv["t"] < MOVE_TTL else None
+        send(uid, f"👥 Ты в клубе {c['name']} (капитан {nick(c['leader'])})."
+             + (f"\n⏳ Переход в {to['name']} ждёт решения капитана." if to else ""),
+             kb([[club_page_btn(c, "📄 Страница клуба")]] + ([[b(f"↩️ Отменить переход в {to['name']}", "cl:mvx")]] if to else [])
+                + [[b("🚪 Выйти из клуба", "cl:leave")]]))
         return
     send(uid, "Ты не в клубе — выступаешь соло. Клуб создаёт капитан и сам добавляет пилотов (сколько угодно; на этап — до 6 от клуба).",
          kb([[b("➕ Создать клуб", "cl:new")]]))
+
+
+MOVE_TTL = 72 * 3600  # сколько ждёт решения капитана переход пилота в другой клуб
+
+
+def move_finish(uid, cid, by):
+    # все согласны; переход с очками посреди сезона, как и раньше, одобряют организаторы
+    c = S["clubs"].get(cid)
+    if not c:
+        return "Клуба уже нет."
+    pts = season_points().get(str(uid), 0)
+    if club_of(uid) and pts:
+        orgs_dm(f"🔁 Переход: {nick(uid)} из {club_of(uid)['name']} в {c['name']}. Его {pts} очк. уйдут в {c['name']}.",
+                kb([[b("✅ Разрешить", f"tr:{uid}:{c['id']}:ok"), b("❌ Отказать", f"tr:{uid}:{c['id']}:no")]]))
+        return "Переход посреди сезона — на одобрении у организаторов."
+    return join_club(uid, cid, by)
+
+
+def move_start(uid, cid, by):
+    # пилот согласен перейти в клуб cid. Если он сейчас в другом клубе — переход согласует капитан того клуба:
+    # отобрать пилота без согласия его капитана нельзя (организаторы могут перевести напрямую)
+    c, cur = S["clubs"].get(cid), club_of(uid)
+    if not c:
+        return "Клуба уже нет."
+    if cur and cur["id"] == cid:
+        return "Ты уже в этом клубе."
+    led = next((x for x in S["clubs"].values() if x["leader"] == uid and x["id"] != cid), None)
+    if led:
+        return f"{nick(uid)} — капитан клуба {led['name']}: сначала нужно передать капитанство (/club), потом переходить."
+    if not cur or cur["leader"] == uid:
+        return move_finish(uid, cid, by)
+    S.setdefault("moves", {})[str(uid)] = {"to": cid, "from": cur["id"], "t": int(time.time())}
+    pts = season_points().get(str(uid), 0)
+    send(cur["leader"], f"🔁 {nick(uid)} хочет перейти из {cur['name']} в {c['name']}."
+                        + (f" Его {pts} очк. сезона уйдут вместе с ним." if pts else "") + "\n\nОтпустить?",
+         kb([[b("✅ Отпустить", f"cl:mvok:{uid}"), b("❌ Не отпускать", f"cl:mvno:{uid}")]]))
+    log(by, f"{nick(uid)}: переход {cur['name']} → {c['name']} ждёт капитана")
+    return f"⏳ Переход в {c['name']} ждёт решения капитана клуба {cur['name']} ({nick(cur['leader'])}). Передумал — /club → «Отменить переход»."
 
 
 def join_club(uid, cid, by=None):
@@ -2847,7 +2923,8 @@ def on_text(msg, uid, aw, text):
             return
         if not target or not pilot(target):
             return send(uid, "Не нашёл такого пилота. Пусть он откроет бота, нажмёт Start и укажет ник — потом добавь его снова.")
-        send(target, f"👥 Клуб {own['name']} (капитан {nick(uid)}) зовёт тебя в состав. Вступить?",
+        send(target, f"👥 Клуб {own['name']} (капитан {nick(uid)}) зовёт тебя в состав. Вступить?"
+             + (f"\nТы сейчас в клубе {club_of(target)['name']} — переход должен одобрить его капитан." if club_of(target) else ""),
              kb([[b("✅ Вступить", f"cl:ok:{own['id']}"), b("❌ Нет", f"cl:no:{own['id']}")]]))
         return send(uid, f"Приглашение отправлено {nick(target)}.")
     if aw in ("draft_title", "draft_date"):
@@ -2922,6 +2999,50 @@ def on_text(msg, uid, aw, text):
                 mark_videos(qfu)
             return qual_submit(uid, st, up, score)
         return send(uid, "Квалификация уже закрыта.")
+    if aw.startswith(("oc_ren:", "oc_add:")) and is_org(uid):
+        u.pop("aw", None)
+        kind, cid = aw.split(":")
+        c = S["clubs"].get(cid)
+        if not c:
+            return send(uid, "Клуба уже нет.")
+        if kind == "oc_ren":
+            t = text.strip()
+            if not 2 <= len(t) <= 30 or any(x["name"].lower() == t.lower() and x["id"] != cid for x in S["clubs"].values()):
+                u["aw"] = aw
+                return send(uid, "Название — от 2 до 30 символов и не занятое. Напиши ещё раз:")
+            old, c["name"] = c["name"], t
+            send(c["leader"], f"👥 Организатор переименовал клуб {old} → {t}.")
+            log(uid, f"клуб {old} переименован в {t}")
+            send(uid, f"✅ Клуб теперь называется {t}.")
+            return org_club_card(uid, c)
+        x = user_by_un(text)
+        if not x or not pilot(x):
+            u["aw"] = aw
+            return send(uid, "Не нашёл такого пилота. Напиши @ник, ник пилота или ID (пилот должен уже быть в боте):")
+        if x in c["members"]:
+            send(uid, f"{nick(x)} уже в клубе {c['name']}.")
+            return org_club_card(uid, c)
+        res = join_club(x, cid, uid)
+        send(x, f"👥 Организатор добавил тебя в клуб {c['name']}.")
+        send(uid, f"✅ {nick(x)} в клубе {c['name']}." if res.startswith("✅") else res)
+        return org_club_card(uid, c)
+    if aw.startswith("cl_cap:"):
+        u.pop("aw", None)
+        _, cid, x = aw.split(":")
+        c, x = S["clubs"].get(cid), int(x)
+        if not c or c["leader"] != uid or x not in c["members"]:
+            return send(uid, "Передача уже не актуальна.")
+        if text.strip().lower() != c["name"].lower():
+            return send(uid, "Название не совпало — передача отменена, ты остаёшься капитаном.")
+        other = next((y for y in S["clubs"].values() if y["leader"] == x), None)
+        if other:
+            return send(uid, f"{nick(x)} уже капитан клуба {other['name']} — передать ему клуб нельзя.")
+        c["cap"] = {"to": x, "from": uid, "t": int(time.time())}
+        send(x, f"👑 {nick(uid)} передаёт тебе капитанство клуба {c['name']}.\n\nКапитан управляет составом, записывает клуб на этапы, "
+                "оформляет страницу клуба и принимает заявки. Предложение действует 3 дня. Принять?",
+             kb([[b("✅ Принять", f"cl:capa:{cid}"), b("❌ Отказаться", f"cl:capd:{cid}")]]))
+        log(uid, f"клуб {c['name']}: предложил капитанство {nick(x)}")
+        return send(uid, f"📨 Предложение отправлено {nick(x)}. Клуб перейдёт, когда он примет. Передумал — /club → «Отменить передачу».")
     if aw.startswith("rejwhy:"):
         u.pop("aw", None)
         _, sid, mid, ti = aw.split(":")
@@ -3361,7 +3482,7 @@ def club_cb(cq, uid, p):
         user(uid)["aw"] = "club_name"
         answer(cq)
         return send(uid, "Название клуба:")
-    if act in ("add", "ren", "rm", "me") and not own:
+    if act in ("add", "ren", "rm", "me", "cap", "cap1", "cap2", "capc") and not own:
         return answer(cq, "Ты не капитан клуба.", True)
     if act == "add":
         user(uid)["aw"] = "club_add"
@@ -3374,7 +3495,7 @@ def club_cb(cq, uid, p):
     if act == "me":
         if not pilot(uid):
             return answer(cq, "Сначала стань пилотом.", True)
-        res = join_club(uid, own["id"], uid)
+        res = move_start(uid, own["id"], uid)
         answer(cq, res, True)
         return club_menu(uid)
     if act == "rm":
@@ -3395,6 +3516,85 @@ def club_cb(cq, uid, p):
             send(c["leader"], f"👥 {nick(uid)} вышел из клуба {c['name']}.")
             log(uid, f"вышел из клуба {c['name']}")
         return answer(cq, "Ты вышел из клуба. Очки остаются у тебя, у клуба они пропадают.", True)
+    if act == "cap":
+        answer(cq)
+        rows = [[b(f"👑 {nick(x)}", f"cl:cap1:{x}")] for x in own["members"] if x != uid]
+        return send(uid, f"👑 Кому передать капитанство клуба {own['name']}? Можно выбрать только пилота из состава.",
+                    kb(rows + [[b("✖️ Отмена", "cl:capx")]]))
+    if act == "cap1":
+        x = int(p[2])
+        if x not in own["members"] or x == uid:
+            return answer(cq, "Этого пилота нет в составе.", True)
+        answer(cq)
+        return send(uid, f"⚠️ Предупреждение 1 из 2\n\nТы передаёшь клуб {own['name']} пилоту {nick(x)}. После этого ты:\n"
+                         "• перестанешь быть капитаном;\n• не сможешь добавлять и убирать пилотов, записывать клуб на этапы, "
+                         "оформлять страницу клуба и принимать заявки;\n"
+                         + ("• останешься в составе обычным пилотом.\n" if uid in own["members"] else "• не будешь в составе клуба.\n")
+                         + "\nВернуть права сможет только новый капитан или организатор. Продолжить?",
+                    kb([[b("⚠️ Да, продолжить", f"cl:cap2:{x}"), b("✖️ Отмена", "cl:capx")]]))
+    if act == "cap2":
+        x = int(p[2])
+        if x not in own["members"] or x == uid:
+            return answer(cq, "Этого пилота нет в составе.", True)
+        answer(cq)
+        user(uid)["aw"] = f"cl_cap:{own['id']}:{x}"
+        return send(uid, f"⚠️ Предупреждение 2 из 2 — последнее\n\nЧтобы подтвердить передачу клуба пилоту {nick(x)}, "
+                         f"напиши название клуба точно так: {own['name']}\n\nПотом {nick(x)} должен сам принять капитанство. Отмена — /cancel.")
+    if act == "capx":
+        user(uid).pop("aw", None)
+        return answer(cq, "Передача отменена — ты остаёшься капитаном.", True)
+    if act == "capc":
+        cap = own.pop("cap", None)
+        if cap:
+            send(cap["to"], f"👑 {nick(uid)} отменил передачу капитанства клуба {own['name']}.")
+        answer(cq, "Передача отменена.", True)
+        return club_menu(uid)
+    if act in ("capa", "capd"):
+        c = S["clubs"].get(p[2])
+        cap = (c or {}).get("cap")
+        if not c or not cap or cap["to"] != uid or c["leader"] != cap["from"] or time.time() - cap["t"] > CAP_TTL:
+            return answer(cq, "Это предложение уже не действует.", True)
+        edit(uid, (cq.get("message") or {}).get("message_id"),
+             f"{'✅ Ты принял' if act == 'capa' else '❌ Ты отказался от'} капитанства клуба {c['name']}.")
+        if act == "capd":
+            c.pop("cap", None)
+            send(cap["from"], f"👑 {nick(uid)} отказался стать капитаном клуба {c['name']}. Ты остаёшься капитаном.")
+            return answer(cq)
+        res = club_transfer(c, uid, uid)
+        return answer(cq, "Ты капитан!" if res == "ok" else res, True)
+    if act in ("mvok", "mvno"):
+        x = int(p[2])
+        mv = S.get("moves", {}).get(str(x))
+        frm = S["clubs"].get(mv["from"]) if mv else None
+        if not mv or not frm or time.time() - mv["t"] > MOVE_TTL or x not in frm["members"]:
+            return answer(cq, "Этот переход уже не актуален.", True)
+        if uid != frm["leader"]:
+            return answer(cq, "Решает капитан клуба, в котором сейчас пилот.", True)
+        S["moves"].pop(str(x), None)
+        to = S["clubs"].get(mv["to"])
+        edit(uid, (cq.get("message") or {}).get("message_id"),
+             f"{'✅ Отпустил' if act == 'mvok' else '❌ Не отпустил'}: {nick(x)} → {to['name'] if to else 'клуб'}")
+        if act == "mvno":
+            send(x, f"❌ Капитан клуба {frm['name']} не отпустил тебя в {to['name'] if to else 'другой клуб'}.")
+            if to:
+                send(to["leader"], f"🔁 Капитан клуба {frm['name']} не отпустил {nick(x)}.")
+            log(uid, f"не отпустил {nick(x)} из {frm['name']}")
+            return answer(cq)
+        res = move_finish(x, mv["to"], uid) if to else "Клуба уже нет."
+        send(x, res if res.startswith("✅") else f"Капитан клуба {frm['name']} тебя отпустил. {res}")
+        if to:
+            send(to["leader"], f"🔁 Капитан клуба {frm['name']} отпустил {nick(x)}." + ("" if res.startswith("✅") else f" {res}"))
+        log(uid, f"отпустил {nick(x)} из {frm['name']}")
+        return answer(cq)
+    if act == "mvx":
+        mv = S.get("moves", {}).pop(str(uid), None)
+        if mv:
+            for cid_ in (mv["from"], mv["to"]):
+                c_ = S["clubs"].get(cid_)
+                if c_:
+                    send(c_["leader"], f"🔁 {nick(uid)} передумал переходить.")
+        answer(cq, "Переход отменён.", True)
+        return club_menu(uid)
     if act == "req":
         c = S["clubs"].get(p[2])
         if not c or not pilot(uid):
@@ -3424,8 +3624,8 @@ def club_cb(cq, uid, p):
             return answer(cq, "Эту заявку уже рассмотрели.", True)
         c["req"].remove(x)
         if act == "acc":
-            res = join_club(x, c["id"], uid)
-            send(x, res if res.startswith("✅") else f"Капитан принял заявку, но вступить не вышло: {res}")
+            res = move_start(x, c["id"], uid)
+            send(x, res if res.startswith(("✅", "⏳")) else f"Капитан клуба {c['name']} принял заявку. {res}")
         else:
             send(x, f"Капитан клуба {c['name']} отклонил заявку.")
         edit(uid, (cq.get("message") or {}).get("message_id"), f"{'✅ Принят' if act == 'acc' else '❌ Отклонён'}: {nick(x)} · клуб {c['name']}")
@@ -3437,13 +3637,21 @@ def club_cb(cq, uid, p):
         if act == "no":
             send(c["leader"], f"👥 {nick(uid)} отказался вступать в {c['name']}.")
             return answer(cq, "Отказано.")
-        pts = season_points().get(str(uid), 0)
-        if club_of(uid) and pts:
-            orgs_dm(f"🔁 Переход: {nick(uid)} из {club_of(uid)['name']} в {c['name']}. Его {pts} очк. уйдут в {c['name']}.",
-                    kb([[b("✅ Разрешить", f"tr:{uid}:{c['id']}:ok"), b("❌ Отказать", f"tr:{uid}:{c['id']}:no")]]))
-            return answer(cq, "Переход посреди сезона — на одобрении у организаторов.", True)
-        return answer(cq, join_club(uid, p[2], uid), True)
+        return answer(cq, move_start(uid, p[2], uid), True)
     answer(cq)
+
+
+def org_club_card(uid, c):
+    cap = c.get("cap")
+    tot = season_points()
+    send(uid, f"👥 {c['name']}\nКапитан: {nick(c['leader'])}" + ("" if c["leader"] in c["members"] else " (не в составе)")
+         + f"\nПилотов: {len(c['members'])} · очки клуба: {club_points(c['id'], tot)}\n"
+         + ("\n".join(f"• {nick(x)}{' 👑' if x == c['leader'] else ''} — {tot.get(str(x), 0)} очк." for x in c["members"]) or "Состав пуст")
+         + (f"\n\n⏳ Капитан предложил передать клуб {nick(cap['to'])} — ждём ответа." if cap and time.time() - cap["t"] < CAP_TTL else ""),
+         kb([[b("👑 Передать капитанство", f"oc:cap:{c['id']}")],
+             [b("✏️ Переименовать", f"oc:ren:{c['id']}"), b("➕ Добавить пилота", f"oc:add:{c['id']}")],
+             [b("➖ Убрать пилота", f"oc:rmm:{c['id']}"), club_page_btn(c, "🎨 Страница")],
+             [b("🗑 Удалить клуб", f"oc:ask:{c['id']}")], [b("⬅️ К клубам", "oc:list")]]))
 
 
 def org_cb(cq, uid, p):
@@ -3717,6 +3925,45 @@ def org_cb(cq, uid, p):
     if k == "oc":
         answer(cq)
         c = S["clubs"].get(p[2]) if len(p) > 2 else None
+        if p[1] == "card" and c:
+            return org_club_card(uid, c)
+        if p[1] == "cap" and c:
+            rows = [[b(f"👑 {nick(x)}", f"oc:capp:{c['id']}:{x}")] for x in c["members"] if x != c["leader"]]
+            if not rows:
+                return send(uid, "В составе нет других пилотов — сначала добавь пилота в клуб.", kb([[b("⬅️ К клубу", f"oc:card:{c['id']}")]]))
+            return send(uid, f"👑 Кому передать клуб {c['name']}? Сейчас капитан {nick(c['leader'])}.",
+                        kb(rows + [[b("⬅️ К клубу", f"oc:card:{c['id']}")]]))
+        if p[1] == "capp" and c:
+            x = int(p[3])
+            return send(uid, f"👑 Передать клуб {c['name']} пилоту {nick(x)}?\nСейчас капитан {nick(c['leader'])}.\n\n"
+                             "Это решение организатора: новый капитан получит права сразу, без подтверждения, прежний станет обычным пилотом. "
+                             "Оба получат сообщение.",
+                        kb([[b("👑 Да, передать", f"oc:capok:{c['id']}:{x}"), b("✖️ Нет", f"oc:card:{c['id']}")]]))
+        if p[1] == "capok" and c:
+            res = club_transfer(c, int(p[3]), uid, by_org=True)
+            send(uid, "✅ Капитан клуба сменён." if res == "ok" else res)
+            return org_club_card(uid, c)
+        if p[1] == "ren" and c:
+            user(uid)["aw"] = f"oc_ren:{c['id']}"
+            return send(uid, f"Новое название клуба {c['name']}:")
+        if p[1] == "add" and c:
+            user(uid)["aw"] = f"oc_add:{c['id']}"
+            return send(uid, f"Кого добавить в клуб {c['name']}? Напиши @ник в Телеграме, ник пилота или ID. "
+                             "Если пилот в другом клубе — он перейдёт, его очки уйдут с ним.")
+        if p[1] == "rmm" and c:
+            rows = [[b(f"➖ {nick(x)}", f"oc:rmp:{c['id']}:{x}")] for x in c["members"] if x != c["leader"]]
+            return send(uid, f"Кого убрать из клуба {c['name']}? Капитана убрать нельзя — сначала передай капитанство.",
+                        kb(rows + [[b("⬅️ К клубу", f"oc:card:{c['id']}")]]))
+        if p[1] == "rmp" and c:
+            x = int(p[3])
+            if x in c["members"] and x != c["leader"]:
+                c["members"].remove(x)
+                if pilot(x):
+                    pilot(x)["club"] = None
+                send(x, f"👥 Организатор убрал тебя из клуба {c['name']}. Твои очки остаются у тебя.")
+                send(c["leader"], f"👥 Организатор убрал {nick(x)} из клуба {c['name']}.")
+                log(uid, f"{nick(x)} убран из клуба {c['name']} организатором")
+            return org_club_card(uid, c)
         if p[1] == "ask" and c:
             return send(uid, f"Удалить клуб {c['name']}? Пилоты станут соло, их очки останутся у них.",
                         kb([[b("🗑 Да, удалить", f"oc:del:{c['id']}"), b("✖️ Нет", "oc:list")]]))
@@ -3730,8 +3977,8 @@ def org_cb(cq, uid, p):
                 send(c["leader"], f"👥 Организатор удалил твой клуб {c['name']}.")
             log(uid, f"удалён клуб {c['name']}")
             send(uid, f"✅ Клуб {c['name']} удалён.")
-        rows = [[b(f"🗑 {x['name']} ({len(x['members'])})", f"oc:ask:{x['id']}")] for x in S["clubs"].values()]
-        return send(uid, "👥 Клубы — нажми, чтобы удалить:" if rows else "Клубов пока нет.", kb(rows + [[b("⬅️ Назад", "m:org")]]))
+        rows = [[b(f"👥 {x['name']} ({len(x['members'])})", f"oc:card:{x['id']}")] for x in S["clubs"].values()]
+        return send(uid, "👥 Клубы — выбери клуб, чтобы управлять им:" if rows else "Клубов пока нет.", kb(rows + [[b("⬅️ Назад", "m:org")]]))
     if k == "sa":
         return stage_action(cq, uid, S["stages"].get(p[1]), p[2], p[3:] if len(p) > 3 else [])
     if k == "mr":
