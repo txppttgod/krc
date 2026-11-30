@@ -663,6 +663,95 @@ def season_points():
     return tot
 
 
+CLUB_COLORS = ["#e8452c", "#f5b942", "#3fb37f", "#3d8bfd", "#9b6dff", "#ff5fa2", "#22c3d6", "#e6e6ea"]
+
+
+def club_can_edit(uid, c):
+    return uid == c["leader"] or is_org(uid)
+
+
+def clean_link(u):
+    u = str(u or "").strip()
+    if u.startswith("@"):
+        u = "https://t.me/" + u[1:]
+    elif u.startswith(("t.me/", "www.", "youtube.com/", "youtu.be/", "vk.com/")):
+        u = "https://" + u
+    return u if re.fullmatch(r"https://[^\s<>\"'`]{3,200}", u) else None
+
+
+def club_save(uid, req):
+    c = S["clubs"].get(str(req.get("cid")))
+    if not c:
+        return {"ok": False, "error": "Клуба нет"}
+    if not club_can_edit(uid, c):
+        return {"ok": False, "error": "Оформлять страницу может капитан клуба"}
+    links = []
+    for x in (req.get("links") or [])[:3]:
+        if not isinstance(x, dict) or not str(x.get("u") or "").strip():
+            continue
+        u = clean_link(x.get("u"))
+        if not u:
+            return {"ok": False, "error": f"«{str(x.get('u'))[:40]}» не похоже на ссылку — нужна вида https://… или @канал"}
+        links.append({"t": str(x.get("t") or "").strip()[:24] or u.split("//", 1)[1][:24], "u": u})
+    pg = c.setdefault("page", {})
+    pg.update(tag=re.sub(r"[^0-9A-Za-zА-Яа-яЁё]", "", str(req.get("tag") or ""))[:5].upper(),
+              motto=str(req.get("motto") or "").strip()[:80], about=str(req.get("about") or "").strip()[:700],
+              color=req.get("color") if req.get("color") in CLUB_COLORS else "", links=links, recruit=bool(req.get("recruit")))
+    log(uid, f"оформлена страница клуба {c['name']}")
+    return {"ok": True}
+
+
+def club_img_prepare(req):
+    # проверка под замком; сама загрузка картинки в Телеграм — без замка
+    u = webapp_user(req.get("init"))
+    if not u:
+        return None, "Открой приложение в Телеграме"
+    c = S["clubs"].get(str(req.get("cid")))
+    if not c or not club_can_edit(u["id"], c):
+        return None, "Оформлять страницу может капитан клуба"
+    kind = req.get("kind")
+    if kind not in ("logo", "cover"):
+        return None, "Непонятная картинка"
+    if req.get("clear"):
+        return (u["id"], None, None, c["id"], kind), None
+    raw = str(req.get("img") or "")
+    if raw.startswith("data:"):
+        raw = raw.split(",", 1)[-1]
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except Exception:
+        return None, "Картинка не прочиталась"
+    if not data.startswith(b"\xff\xd8") or len(data) > 3_000_000:
+        return None, "Картинка не подходит"
+    cap = f"{'🖼 Логотип' if kind == 'logo' else '🖼 Обложка'} клуба {c['name']} обновлены — уже на странице клуба в приложении."
+    return (u["id"], data, cap, c["id"], kind), None
+
+
+def club_img_apply(cid, kind, file_id, who):
+    c = S["clubs"].get(cid)
+    if not c:
+        return
+    pg = c.setdefault("page", {})
+    if file_id:
+        pg[kind] = {"k": f"c{kind[0]}{next_id('img')}", "f": file_id}
+    else:
+        pg.pop(kind, None)
+    log(who, f"клуб {c['name']}: {'логотип' if kind == 'logo' else 'обложка'} {'обновлены' if file_id else 'убраны'}")
+
+
+def club_hist(cid):
+    # по завершённым этапам сезона: очки клуба (не больше 6 лучших), лучшее место, сколько пилотов ехало
+    mem = {str(u) for u in S["clubs"][cid]["members"]}
+    out = []
+    for st in stage_list(["done"]):
+        if st.get("season", 1) != cur_season() or st.get("test"):
+            continue
+        rows = sorted(((st["pts"].get(u, 0), pl) for u, pl in st["places"].items() if u in mem), reverse=True)
+        if rows:
+            out.append({"title": st["title"], "pts": sum(x[0] for x in rows[:CLUB_MAX]), "best": min(x[1] for x in rows), "n": len(rows)})
+    return out
+
+
 def club_points(cid, tot=None):
     # В клубный зачёт идут очки нынешних пилотов клуба (ушёл пилот — его очки ушли вместе с ним),
     # но с каждого этапа — не больше CLUB_MAX лучших результатов клуба
@@ -1989,6 +2078,19 @@ def card_prepare(req):
     return (uid, data, cap), None
 
 
+def upload_photo(chat, data, caption=""):
+    # отправляет фото и возвращает file_id — так картинка хранится в Телеграме, а не на сервере
+    try:
+        r = requests.post(f"{API}/sendPhoto", data={"chat_id": chat, "caption": caption[:1024]},
+                          files={"photo": ("krc.jpg", data, "image/jpeg")}, timeout=60).json()
+        if r.get("ok") and isinstance(r.get("result"), dict) and r["result"].get("photo"):
+            return r["result"]["photo"][-1]["file_id"]
+        print(f"Телеграм отказал (sendPhoto): {r.get('description')}")
+    except Exception as e:
+        print("Ошибка отправки фото:", e)
+    return None
+
+
 def send_photo(chat, data, caption=""):
     try:
         r = requests.post(f"{API}/sendPhoto", data={"chat_id": chat, "caption": caption[:1024]},
@@ -2281,13 +2383,25 @@ def public_data():
                        "dl": sum(1 for d in S.get("duels", {}).values() if d["state"] == "done" and d["l"] == int(u)),
                        "banned": S["banned"].get(u)})
     pilots.sort(key=lambda x: (-x["pts"], x["best"] or 999, x["nick"].lower()))
-    clubs = [{"id": c["id"], "name": c["name"], "leader": nick(c["leader"]), "members": [pub_pilot(u) for u in c["members"]],
-              "pts": club_points(cid, tot)} for cid, c in S["clubs"].items()]
+    seas = [st for st in stage_list(["done"]) if st.get("season", 1) == cur_season() and not st.get("test")]
+
+    def club_pub(cid, c):
+        mem = set(c["members"])
+        pg = c.get("page") or {}
+        wins = sum(1 for st in seas for m in st["matches"] if m["done"] and not m["bye"] and m["w"] in mem)
+        pods = sum(1 for st in seas for u, pl in st["places"].items() if int(u) in mem and pl <= 3)
+        return {"id": c["id"], "name": c["name"], "leader": nick(c["leader"]), "lid": (pilot(c["leader"]) or {}).get("pid"),
+                "members": [pub_pilot(u) for u in c["members"]], "pts": club_points(cid, tot), "wins": wins, "pods": pods,
+                "hist": club_hist(cid),
+                "page": {"tag": pg.get("tag", ""), "motto": pg.get("motto", ""), "about": pg.get("about", ""), "color": pg.get("color", ""),
+                         "links": pg.get("links", []), "recruit": bool(pg.get("recruit")),
+                         "logo": (pg.get("logo") or {}).get("k"), "cover": (pg.get("cover") or {}).get("k")}}
+    clubs = [club_pub(cid, c) for cid, c in S["clubs"].items()]
     clubs.sort(key=lambda x: (-x["pts"], x["name"].lower()))
     content = {k: {"text": v.get("text", ""), "photos": [ph["k"] for ph in v.get("photos", [])]} for k, v in S["content"].items()}
     return {"title": TITLE, "bot": BOT_USERNAME, "stages": stages, "pilots": pilots, "clubs": clubs, "content": content,
             "points": S["points"], "club_max": CLUB_MAX, "season": S["season"], "seasons": S["seasons"][::-1],
-            "snap": SNAP_URL, "ts": int(time.time()),
+            "snap": SNAP_URL, "ts": int(time.time()), "club_colors": CLUB_COLORS,
             "mvp": {"open": mvp_open(), "until": (S.get("mvp") or {}).get("until"), "n": len((S.get("mvp") or {}).get("votes", {})) if mvp_open() else 0,
                     "riders": [pilot(x)["pid"] for x in season_riders() if pilot(x)] if mvp_open() else []},
             "news": S["news"][:10], "car_rules": S.get("car_rules") or CAR_RULES,
@@ -2436,6 +2550,11 @@ def card_menu(uid):
          kb([[b("🔢 Номер", "m:num"), b("🚗 Машина", "m:car")], [b("📸 Фото машины", "m:pphoto"), b("📏 Вес и колёса", "m:spec")]]))
 
 
+def club_page_btn(c, text):
+    # кнопка открывает страницу клуба в приложении (без адреса приложения — не показываем)
+    return {"text": text, "web_app": {"url": f"{APP_URL}?club={c['id']}"}} if APP_URL else None
+
+
 def club_menu(uid):
     c = club_of(uid)
     own = next((x for x in S["clubs"].values() if x["leader"] == uid), None)
@@ -2446,11 +2565,13 @@ def club_menu(uid):
         rows += [[b(f"✖️ {nick(x)}", f"cl:rm:{x}") for x in own["members"][i:i + 2]] for i in range(0, len(own["members"]), 2)]
         if uid not in own["members"]:
             rows.append([b("➕ Добавить себя", "cl:me")])
+        rows.append([club_page_btn(own, "🎨 Страница клуба: оформить")])
         send(uid, f"👥 Клуб {own['name']} (ты капитан) · пилотов: {len(own['members'])}\n" + ("\n".join(lines) or "Пока пусто")
              + f"\n\nОчки клуба: {club_points(own['id'], tot)}", kb(rows))
         return
     if c:
-        send(uid, f"👥 Ты в клубе {c['name']} (капитан {nick(c['leader'])}).", kb([[b("🚪 Выйти из клуба", "cl:leave")]]))
+        send(uid, f"👥 Ты в клубе {c['name']} (капитан {nick(c['leader'])}).",
+             kb([[club_page_btn(c, "📄 Страница клуба")], [b("🚪 Выйти из клуба", "cl:leave")]]))
         return
     send(uid, "Ты не в клубе — выступаешь соло. Клуб создаёт капитан и сам добавляет пилотов (сколько угодно; на этап — до 6 от клуба).",
          kb([[b("➕ Создать клуб", "cl:new")]]))
@@ -3026,6 +3147,19 @@ def handle(msg):
 
 def deep_start(uid, arg):
     parts = arg.split("_")
+    if parts[0] == "joinc" and len(parts) == 2:
+        c = S["clubs"].get(parts[1])
+        if not c:
+            return send(uid, "Такого клуба уже нет.")
+        if not pilot(uid):
+            return send(uid, "Сначала стань пилотом: /menu → «Стать пилотом», потом снова нажми «Хочу в клуб».")
+        if uid in c["members"]:
+            return send(uid, f"Ты уже в клубе {c['name']}.")
+        if not (c.get("page") or {}).get("recruit"):
+            return send(uid, f"Клуб {c['name']} сейчас не набирает пилотов.")
+        return send(uid, f"Отправить заявку в клуб {c['name']}? Капитан {nick(c['leader'])} получит её и решит."
+                         + (f"\n\nСейчас ты в клубе {club_of(uid)['name']} — если примут, перейдёшь, очки уйдут с тобой." if club_of(uid) else ""),
+                    kb([[b("📝 Отправить заявку", f"cl:req:{c['id']}")]]))
     if parts[0] == "tz" and len(parts) == 3 and parts[1] in S["stages"]:
         return send_tz(uid, S["stages"][parts[1]], parts[2])
     if parts[0] == "rg" and len(parts) == 2:
@@ -3261,6 +3395,41 @@ def club_cb(cq, uid, p):
             send(c["leader"], f"👥 {nick(uid)} вышел из клуба {c['name']}.")
             log(uid, f"вышел из клуба {c['name']}")
         return answer(cq, "Ты вышел из клуба. Очки остаются у тебя, у клуба они пропадают.", True)
+    if act == "req":
+        c = S["clubs"].get(p[2])
+        if not c or not pilot(uid):
+            return answer(cq, "Клуба нет или ты ещё не пилот.", True)
+        if uid in c["members"]:
+            return answer(cq, "Ты уже в этом клубе.", True)
+        if not (c.get("page") or {}).get("recruit"):
+            return answer(cq, "Клуб сейчас не набирает пилотов.", True)
+        req_ = c.setdefault("req", [])
+        if uid in req_:
+            return answer(cq, "Заявка уже у капитана.", True)
+        req_.append(uid)
+        p_ = pilot(uid)
+        tot = season_points()
+        send(c["leader"], f"📝 {mention(uid)} хочет в клуб {c['name']}.\n"
+                          f"Номер: {('#' + str(p_['num'])) if p_.get('num') else '—'} · машина: {p_.get('car') or '—'} · очки сезона: {tot.get(str(uid), 0)}"
+                          + (f"\nСейчас в клубе {club_of(uid)['name']}." if club_of(uid) else ""),
+             kb([[b("✅ Принять", f"cl:acc:{c['id']}:{uid}"), b("❌ Отклонить", f"cl:dec:{c['id']}:{uid}")]]))
+        log(uid, f"заявка в клуб {c['name']}")
+        return answer(cq, "Заявка отправлена капитану.", True)
+    if act in ("acc", "dec"):
+        c = S["clubs"].get(p[2])
+        x = int(p[3]) if len(p) > 3 else 0
+        if not c or uid != c["leader"]:
+            return answer(cq, "Решает капитан клуба.", True)
+        if x not in c.get("req", []):
+            return answer(cq, "Эту заявку уже рассмотрели.", True)
+        c["req"].remove(x)
+        if act == "acc":
+            res = join_club(x, c["id"], uid)
+            send(x, res if res.startswith("✅") else f"Капитан принял заявку, но вступить не вышло: {res}")
+        else:
+            send(x, f"Капитан клуба {c['name']} отклонил заявку.")
+        edit(uid, (cq.get("message") or {}).get("message_id"), f"{'✅ Принят' if act == 'acc' else '❌ Отклонён'}: {nick(x)} · клуб {c['name']}")
+        return answer(cq)
     if act in ("ok", "no"):
         c = S["clubs"].get(p[2])
         if not c:
@@ -3829,7 +3998,9 @@ def app_api(req):
                     for sid, st in S["stages"].items() if any(str(uid) in pk for pk in st.get("picks", {}).values())}
         my_stat = next(([r["ok"], r["n"]] for r in pick_table() if r["uid"] == uid), [0, 0])
         mv = (S.get("mvp") or {}).get("votes", {}).get(str(uid)) if mvp_open() else None
+        lead = next((c["id"] for c in S["clubs"].values() if c["leader"] == uid), None)
         return {"ok": True, "org": is_org(uid), "pid": p["pid"] if p else None, "fans": mine, "reg": regs,
+                "lead": lead, "club": (club_of(uid) or {}).get("id"),
                 "mvp": pilot(mv)["pid"] if mv and pilot(mv) else None,
                 "picks": my_picks, "pstat": my_stat,
                 "judge": judge, "jq": len(judge_queue(uid)) if judge else 0,
@@ -3841,6 +4012,8 @@ def app_api(req):
         return fan_vote(uid, req.get("sid"), req.get("mid"))
     if req.get("act") == "mvp":
         return mvp_vote(uid, req.get("pid"))
+    if req.get("act") == "club_save":
+        return club_save(uid, req)
     if req.get("act") == "pick":
         remember(u)  # имя для таблицы прогнозистов
         return pick(uid, req.get("sid"), req.get("mid"), req.get("side"))
@@ -4056,7 +4229,9 @@ _img = {}
 
 def image_file(key):
     return next((ph["f"] for c in S["content"].values() for ph in c.get("photos", []) if ph["k"] == key), None) or \
-        next((p["photo"]["f"] for p in S["pilots"].values() if p.get("photo", {}).get("k") == key), None)
+        next((p["photo"]["f"] for p in S["pilots"].values() if p.get("photo", {}).get("k") == key), None) or \
+        next((c["page"][k]["f"] for c in S["clubs"].values() for k in ("logo", "cover")
+              if (c.get("page") or {}).get(k, {}).get("k") == key), None)
 
 
 def fetch_image(key, f):
@@ -4105,6 +4280,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path.startswith("/api") and b'"club_img"' in body:
+            try:
+                req = json.loads(body or b"{}")
+            except Exception:
+                req = {}
+            with LOCK:
+                load_state()
+                job, err = club_img_prepare(req)
+            if not job:
+                return self.reply_json({"ok": False, "error": err})
+            who, data, cap, cid, kind = job
+            fid = upload_photo(who, data, cap) if data else None
+            if data and not fid:
+                return self.reply_json({"ok": False, "error": "Телеграм не принял картинку — открой бота и нажми Start"})
+            with LOCK:
+                load_state()
+                club_img_apply(cid, kind, fid, who)
+                save_state()
+            return self.reply_json({"ok": True})
         if self.path.startswith("/api") and b'"card"' in body:
             try:
                 req = json.loads(body or b"{}")

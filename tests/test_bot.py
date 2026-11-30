@@ -49,6 +49,8 @@ def fake_post(url, json=None, **kw):
         return Resp({"ok": False, "description": "Bad Request: can't parse inline keyboard button"})
     if method == "sendMessage":
         return Resp({"ok": True, "result": {"message_id": 1000 + len(calls)}})
+    if method == "sendPhoto":  # как Телеграм: возвращаем размеры фото с file_id
+        return Resp({"ok": True, "result": {"message_id": 1000 + len(calls), "photo": [{"file_id": "ph_s"}, {"file_id": f"ph_{len(calls)}"}]}})
     if method == "getChatMember":
         ok_admin = (json or {}).get("chat_id") != -100999  # канал -100999 — бот там не админ
         return Resp({"ok": True, "result": {"status": "administrator" if ok_admin else "member", "can_post_messages": ok_admin}})
@@ -1356,6 +1358,72 @@ bot.S["stages"]["9999"] = {"id": "9999", "n": 9999, "title": "проверка",
 base = bot.club_points(cid) - sum(sorted(fake_pts.values(), reverse=True)[:6])
 check("club gets only 6 best results per stage", bot.club_points(cid) - base == 70 + 60 + 50 + 40 + 30 + 20)
 bot.S["stages"].pop("9999"); bot.save_state()
+# ---------- страница клуба и её оформление ----------
+ldr = S()["clubs"][cid]["leader"]
+r_ = bot.app_api({"init": init_for(ldr), "act": "club_save", "cid": cid, "tag": "kh-r!", "motto": "Катаем вместе", "about": "Клуб для тех, кто любит угол.",
+                  "color": "#3d8bfd", "recruit": True, "links": [{"t": "Канал", "u": "@khr_club"}, {"t": "", "u": "youtube.com/@khr"}]}); bot.save_state()
+pg = S()["clubs"][cid]["page"]
+check("captain saves club page", r_["ok"] and pg["tag"] == "KHR" and pg["color"] == "#3d8bfd" and pg["recruit"]
+      and pg["links"][0]["u"] == "https://t.me/khr_club" and pg["links"][1]["u"].startswith("https://youtube.com"))
+mem_ = S()["clubs"][cid]["members"][0]
+r_ = bot.app_api({"init": init_for(mem_), "act": "club_save", "cid": cid, "tag": "X"}); check("member cannot edit page", not r_["ok"])
+r_ = bot.app_api({"init": init_for(ldr), "act": "club_save", "cid": cid, "links": [{"t": "плохая", "u": "javascript:alert(1)"}]})
+check("bad link refused", not r_["ok"] and "ссылк" in r_["error"])
+r_ = bot.app_api({"init": init_for(ldr), "act": "club_save", "cid": cid, "color": "red", "tag": "KHR", "recruit": True,
+                  "links": [{"t": "Канал", "u": "https://t.me/khr_club"}]}); bot.save_state()
+check("color only from palette", r_["ok"] and S()["clubs"][cid]["page"]["color"] == "")
+r_ = bot.app_api({"init": init_for(2), "act": "club_save", "cid": cid, "tag": "KHR", "color": "#e8452c", "recruit": True,
+                  "links": [{"t": "Канал", "u": "https://t.me/khr_club"}]}); bot.save_state()
+check("organizer can edit any club page", r_["ok"] and S()["clubs"][cid]["page"]["color"] == "#e8452c")
+bot.load_state()
+job, err = bot.club_img_prepare({"init": init_for(ldr), "cid": cid, "kind": "logo", "img": jpg2})
+check("logo upload prepared", job and job[4] == "logo" and job[0] == ldr)
+fid = bot.upload_photo(job[0], job[1], job[2]); bot.club_img_apply(job[3], job[4], fid, job[0]); bot.save_state()
+lk = S()["clubs"][cid]["page"]["logo"]["k"]
+bot.load_state(); check("logo stored and served", fid and bot.image_file(lk) == fid)
+job, err = bot.club_img_prepare({"init": init_for(mem_), "cid": cid, "kind": "cover", "img": jpg2})
+check("member cannot upload cover", job is None)
+job, err = bot.club_img_prepare({"init": init_for(ldr), "cid": cid, "kind": "cover", "img": base64.b64encode(b"notajpeg").decode()})
+check("non-jpeg refused", job is None)
+pc = next(x for x in bot.public_data()["clubs"] if x["id"] == cid)
+check("club page in app data", pc["page"]["tag"] == "KHR" and pc["page"]["logo"] == lk and pc["page"]["recruit"] and "hist" in pc
+      and "wins" in pc and "pods" in pc and bot.public_data()["club_colors"][0] == "#e8452c")
+r_ = bot.app_api({"init": init_for(ldr), "act": "me"}); check("app knows club captain", r_["lead"] == cid)
+c = tap(ldr, "m:club"); check("club menu opens club page", any("Страница клуба" in str(x) for x in [c]) and f"?club={cid}" in str(c))
+bot.load_state(); job, err = bot.club_img_prepare({"init": init_for(ldr), "cid": cid, "kind": "logo", "clear": True})
+bot.club_img_apply(job[3], job[4], None, job[0]); bot.save_state(); check("logo removed", "logo" not in S()["clubs"][cid]["page"])
+# заявка в клуб
+joiner = next(int(u) for u, p_ in S()["pilots"].items() if not p_.get("club") and not p_.get("bot") and u not in S()["banned"] and int(u) != ldr)
+c = dm(joiner, f"/start joinc_{cid}"); check("join request offered", f"cl:req:{cid}" in btns(c))
+calls.clear(); c = tap(joiner, f"cl:req:{cid}")
+check("captain gets join request", any(q.get("chat_id") == ldr and f"cl:acc:{cid}:{joiner}" in str(q) for m, q in calls))
+c = tap(joiner, f"cl:req:{cid}"); check("one request at a time", "уже у капитана" in str(c))
+c = tap(mem_, f"cl:acc:{cid}:{joiner}"); check("only captain decides", joiner not in S()["clubs"][cid]["members"])
+calls.clear(); tap(ldr, f"cl:acc:{cid}:{joiner}")
+check("request accepted, pilot joins", joiner in S()["clubs"][cid]["members"] and any(q.get("chat_id") == joiner and "Ты в клубе" in q.get("text", "") for m, q in calls))
+c = tap(ldr, f"cl:acc:{cid}:{joiner}"); check("request handled once", "уже рассмотрели" in str(c))
+tap(ldr, f"cl:rm:{joiner}")
+bot.app_api({"init": init_for(ldr), "act": "club_save", "cid": cid, "tag": "KHR", "recruit": False}); bot.save_state()
+c = dm(joiner, f"/start joinc_{cid}"); check("no requests when recruiting is closed", "не набирает" in texts(c) and f"cl:req:{cid}" not in btns(c))
+# ---------- загрузка картинки клуба через HTTP, как из приложения ----------
+import io as _io
+
+
+def http_post(path, payload):
+    body = _json.dumps(payload).encode()
+    h = bot.Handler.__new__(bot.Handler)
+    h.rfile, h.headers, h.path, out = _io.BytesIO(body), {"Content-Length": str(len(body))}, path, []
+    h.reply_json = lambda d: out.append(d)
+    h.do_POST()
+    return out[0] if out else None
+
+
+r_ = http_post("/api", {"act": "club_img", "init": init_for(ldr), "cid": cid, "kind": "cover", "img": jpg2})
+check("cover uploaded through HTTP", r_ and r_["ok"] and S()["clubs"][cid]["page"]["cover"]["f"].startswith("ph_"))
+r_ = http_post("/api", {"act": "club_img", "init": init_for(mem_), "cid": cid, "kind": "logo", "img": jpg2})
+check("HTTP upload refused for non-captain", r_ and not r_["ok"] and "капитан" in r_["error"])
+r_ = http_post("/api", {"act": "club_img", "init": init_for(ldr), "cid": cid, "kind": "cover", "clear": True})
+check("cover cleared through HTTP", r_ and r_["ok"] and "cover" not in S()["clubs"][cid]["page"])
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)

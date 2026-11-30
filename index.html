@@ -107,6 +107,29 @@ nav button.on{color:var(--accent)}
 .mc.judging{border-color:var(--judge);box-shadow:0 0 0 1px var(--judge) inset}
 .mc.bye{opacity:.45}
 .mc.later{border-style:dashed}
+/* страница клуба */
+.cl-card{display:flex;align-items:center;gap:12px;cursor:pointer;border-left:4px solid var(--cc,var(--accent))}
+.cl-logo{width:46px;height:46px;border-radius:12px;flex:none;background:var(--cc,var(--accent));display:flex;align-items:center;justify-content:center;
+  font-family:var(--race);font-size:15px;color:#fff;overflow:hidden}
+.cl-logo img{width:100%;height:100%;object-fit:cover}
+.ctag{font-family:var(--race);font-size:12px;padding:2px 7px;border-radius:6px;background:var(--cc,var(--accent));color:#fff;vertical-align:middle}
+.recruit{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.04em;padding:2px 8px;border-radius:999px;background:rgba(63,179,127,.16);color:#5fd19b}
+.clubhero{position:relative;margin:6px 0 12px;border-radius:16px;overflow:hidden;background:var(--card);border:1px solid var(--line,#26262e)}
+.clubhero .cover{height:150px;background:linear-gradient(135deg,var(--cc,#e8452c),#121216 78%);background-size:cover;background-position:center}
+.clubhero .cover::after{content:"";display:block;height:100%;background:linear-gradient(180deg,rgba(0,0,0,0) 40%,rgba(10,10,12,.85))}
+.clubhero .in{padding:0 16px 16px;margin-top:-44px;position:relative}
+.clubhero .cl-logo{width:84px;height:84px;border-radius:20px;font-size:26px;border:3px solid #111;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.clubhero h2{margin:10px 0 2px}
+.clubhero .motto{font-style:italic;color:#d8d8de;margin-bottom:4px}
+.cl-links{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.cl-links a{font-size:13px;padding:7px 12px;border-radius:9px;border:1px solid var(--cc,var(--accent));color:inherit;text-decoration:none}
+.swatches{display:flex;gap:10px;flex-wrap:wrap;margin:6px 0 12px}
+.sw{width:34px;height:34px;border-radius:10px;cursor:pointer;border:2px solid transparent}.sw.on{border-color:#fff;box-shadow:0 0 0 2px var(--accent)}
+.sw.none{background:repeating-linear-gradient(45deg,#2a2a32 0 6px,#1a1a20 6px 12px)}
+.ced label{display:block;margin:10px 0 4px;font-size:13px;color:var(--muted)}
+.ced input[type=text],.ced textarea{width:100%;box-sizing:border-box;background:#141418;border:1px solid #2c2c35;border-radius:10px;color:inherit;padding:10px;font:inherit}
+.ced .lrow{display:grid;grid-template-columns:1fr 2fr;gap:8px;margin-bottom:8px}
+.ced .chk{display:flex;gap:10px;align-items:flex-start;margin:12px 0;color:inherit;font-size:14px}
 .mvp{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}.mvp button{font:inherit;font-size:13px;padding:7px 11px;border-radius:7px;border:1px solid var(--line,#2a2a32);background:transparent;color:inherit;cursor:pointer}
 .mvp button.on{background:var(--accent);border-color:var(--accent);color:#fff}.mvp button:disabled{opacity:.35}.mc.later .tag{background:#3a3a44;color:var(--muted)}
 .mc .tag{position:absolute;right:6px;top:-1px;font-size:9px;background:var(--live);color:#fff;padding:1px 5px;border-radius:0 0 5px 5px}
@@ -268,6 +291,7 @@ section.enter{animation:fadein .18s ease-out}
   <section id="stage"></section>
   <section id="pilots"></section>
   <section id="clubs"></section>
+  <section id="club"></section>
   <section id="rules"></section>
 </main>
 <nav>
@@ -285,6 +309,7 @@ const Q = new URLSearchParams(location.search);
 const BOT_URL = (Q.get('api') || 'https://krc-bot.onrender.com').replace(/\/$/, '');
 const TG = window.Telegram && Telegram.WebApp && Telegram.WebApp.initData ? Telegram.WebApp : null;
 if (TG) { try { TG.ready(); TG.expand(); TG.setHeaderColor('#0b0b0e'); TG.setBackgroundColor('#0b0b0e'); } catch (e) {} }
+let clubId = null;
 let D = null, ME = { org: false }, cur = 'home', stageId = null, stageTab = 'bracket', bView = 'full';
 const REDUCED = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
 // Отклик вибрацией в Телеграме
@@ -877,7 +902,7 @@ function useData(d) {
   lsSet('krc_cache', JSON.stringify(d));
   if (d.snap) lsSet('krc_snap', d.snap);
   render();
-  if (!entered) { entered = true; enter(cur); }
+  if (!entered) { entered = true; enter(cur); if (Q.get('club') && D.clubs.some(c => String(c.id) === Q.get('club'))) openClub(Q.get('club')); }
   return true;
 }
 async function load() {
@@ -927,13 +952,14 @@ function render() {
   BG.mood(cur, !!lv);
   renderHome(); renderStages(); renderPilots(); renderClubs(); renderRules();
   if (stageId) renderStage();
+  if (clubId) renderClub();
 }
 function show(name) {
   if (D && name !== cur) hap('sel');
   cur = name;
   BG.mood(name, !!liveStage());
   document.querySelectorAll('section').forEach(s => s.classList.toggle('on', s.id === name));
-  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.t === name || (name === 'stage' && b.dataset.t === 'stages')));
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.t === name || (name === 'stage' && b.dataset.t === 'stages') || (name === 'club' && b.dataset.t === 'clubs')));
   window.scrollTo(0, 0);
   enter(name);
 }
@@ -1507,14 +1533,119 @@ function openPilot(id) {
     <button class="btn ghost" onclick="closeSheet()">Закрыть</button>`;
   document.getElementById('sheet').classList.add('open');
 }
+const clubImg = k => `${BOT_URL}/img/${encodeURIComponent(k)}`;
+const clubCol = c => (c.page && c.page.color) || '#e8452c';
+const clubLogo = c => (c.page && c.page.logo) ? `<img src="${clubImg(c.page.logo)}" alt="" loading="lazy">` : esc(((c.page && c.page.tag) || c.name).slice(0, 3).toUpperCase());
 function renderClubs() {
-  document.getElementById('clubs').innerHTML = `<h2>Клубный зачёт</h2>` + (D.clubs.length ? D.clubs.map((c, i) => `<div class="card">
-    <div style="display:flex;align-items:center;gap:10px"><span class="pl" style="font-family:var(--race);color:${i === 0 ? 'var(--gold)' : 'var(--muted)'}">${i + 1}</span>
-      <b style="flex:1">${esc(c.name)}</b><span style="font-family:var(--race);font-size:18px">${c.pts}</span></div>
-    <div class="note" style="margin-top:6px">Капитан: ${esc(c.leader)} · пилотов: ${c.members.length} · на этап — до ${D.club_max}</div>
-    <div style="margin-top:6px">${c.members.map(p => esc(p.nick)).join(' · ') || '<span class="note">состав пуст</span>'}</div></div>`).join('')
-    + `<p class="note">В клубный зачёт идут очки всех пилотов клуба. Ушёл пилот — его очки уходят вместе с ним.</p>`
+  document.getElementById('clubs').innerHTML = `<h2>Клубный зачёт</h2>` + (D.clubs.length ? D.clubs.map((c, i) => `<div class="card cl-card" style="--cc:${clubCol(c)}" onclick="openClub('${c.id}')">
+    <span class="pl" style="font-family:var(--race);color:${i === 0 ? 'var(--gold)' : 'var(--muted)'}">${i + 1}</span>
+    <div class="cl-logo">${clubLogo(c)}</div>
+    <div style="flex:1;min-width:0"><b>${esc(c.name)}</b>${c.page && c.page.tag ? ` <span class="ctag">${esc(c.page.tag)}</span>` : ''}
+      <div class="note">Пилотов: ${c.members.length} · капитан ${esc(c.leader)}${c.page && c.page.recruit ? ' · <span class="recruit">набор открыт</span>' : ''}</div></div>
+    <span style="font-family:var(--race);font-size:18px">${c.pts}</span></div>`).join('')
+    + `<p class="note">В клубный зачёт с каждого этапа идут не больше ${D.club_max} лучших результатов пилотов клуба. Ушёл пилот — его очки уходят вместе с ним. Нажми на клуб — откроется его страница.</p>`
     : '<div class="empty">Клубов пока нет. Капитан создаёт клуб в боте.</div>') + link('Клуб в боте', 'club', 'btn ghost');
+}
+function openClub(id) { clubId = String(id); hap('light'); renderClub(); show('club'); }
+function openUrl(u) {
+  if (!/^https:\/\//.test(u)) return;
+  if (TG && /^https:\/\/t\.me\//.test(u) && TG.openTelegramLink) { try { TG.openTelegramLink(u); return; } catch (e) {} }
+  if (TG && TG.openLink) { try { TG.openLink(u); return; } catch (e) {} }
+  window.open(u, '_blank', 'noopener');
+}
+function renderClub() {
+  const el = document.getElementById('club');
+  const c = D.clubs.find(x => String(x.id) === clubId);
+  if (!c) { el.innerHTML = `<a class="back" href="#" onclick="show('clubs');return false">← Клубы</a><div class="empty">Клуба больше нет</div>`; return; }
+  const pg = c.page || {}, col = clubCol(c), place = D.clubs.indexOf(c) + 1;
+  const mem = c.members.map(m => D.pilots.find(p => p.id === m.id) || m).sort((a, b) => (b.pts || 0) - (a.pts || 0) || a.nick.localeCompare(b.nick));
+  const mine = ME.club && String(ME.club) === String(c.id);
+  const canEdit = TG && (ME.org || (ME.lead && String(ME.lead) === String(c.id)));
+  let h = `<a class="back" href="#" onclick="show('clubs');return false">← Клубы</a>
+  <div class="clubhero" style="--cc:${col}">
+    <div class="cover"${pg.cover ? ` style="background-image:url('${clubImg(pg.cover)}')"` : ''}></div>
+    <div class="in"><div class="cl-logo">${clubLogo(c)}</div>
+      <h2>${esc(c.name)}${pg.tag ? ` <span class="ctag">${esc(pg.tag)}</span>` : ''}</h2>
+      ${pg.motto ? `<div class="motto">«${esc(pg.motto)}»</div>` : ''}
+      <div class="note">Капитан: ${esc(c.leader)}${pg.recruit ? ' · <span class="recruit">набор открыт</span>' : ''}</div>
+      ${(pg.links || []).length ? `<div class="cl-links">${pg.links.map(l => `<a href="#" data-u="${esc(l.u)}" onclick="openUrl(this.dataset.u);return false">${esc(l.t)}</a>`).join('')}</div>` : ''}
+    </div></div>
+  <div class="stat3"><div><span class="note">Место в зачёте</span><b>${c.pts ? place : '—'}</b></div><div><span class="note">Очки</span><b>${c.pts}</b></div>
+    <div><span class="note">Пилотов</span><b>${c.members.length}</b></div></div>
+  <div class="stat3"><div><span class="note">Побед в парах</span><b>${c.wins || 0}</b></div><div><span class="note">Подиумов</span><b>${c.pods || 0}</b></div>
+    <div><span class="note">Этапов</span><b>${(c.hist || []).length}</b></div></div>`;
+  if (canEdit) h += `<button class="btn" onclick="openClubEditor('${c.id}')">🎨 Оформить страницу</button>`;
+  if (pg.recruit && !mine && !(ME.lead && String(ME.lead) === String(c.id))) h += link('Хочу в клуб', `joinc_${c.id}`, 'btn');
+  if (pg.about) h += `<h3>О клубе</h3><div class="card text" style="white-space:pre-wrap">${esc(pg.about)}</div>`;
+  h += `<h3>Состав · ${mem.length}</h3><div class="card">${mem.map((p, i) => `<div class="row click" onclick="openPilot(${p.id})">
+      <span class="pl ${i < 3 && p.pts ? 'p' + (i + 1) : ''}">${i + 1}</span>
+      <div class="nm">${p.num ? '<span class="note">#' + p.num + '</span> ' : ''}${esc(p.nick)}${c.lid === p.id ? ' <span class="note">★ капитан</span>' : ''}<small>${esc(p.car || '')}${p.best ? (p.car ? ' · ' : '') + 'лучшее место ' + p.best : ''}</small></div>
+      <span class="pt">${p.pts || 0}</span></div>`).join('') || '<span class="note">Состав пока пуст</span>'}</div>`;
+  if ((c.hist || []).length) h += `<h3>Этапы сезона</h3><div class="card">${c.hist.map(x => `<div class="row"><span class="pl ${x.best <= 3 ? 'p' + x.best : ''}">${x.best}</span>
+      <div class="nm">${esc(x.title)}<small>ехало пилотов: ${x.n} · лучшее место ${x.best}</small></div><span class="pt">+${x.pts}</span></div>`).join('')}</div>
+      <p class="note">С этапа в зачёт клуба идут не больше ${D.club_max} лучших результатов.</p>`;
+  el.innerHTML = h;
+  enter('club');
+}
+let CE = null;  // черновик оформления клуба
+function openClubEditor(id) {
+  const c = D.clubs.find(x => String(x.id) === String(id)); if (!c) return;
+  const pg = c.page || {};
+  CE = { id: c.id, color: pg.color || '' };
+  const links = (pg.links || []).concat([{}, {}, {}]).slice(0, 3);
+  document.getElementById('sheetBody').innerHTML = `<div class="ced"><h2 style="margin:0">Оформление клуба</h2>
+    <div class="note">Видно всем в приложении. ${ME.org && !(ME.lead && String(ME.lead) === String(c.id)) ? 'Ты правишь как организатор.' : ''}</div>
+    <label>Тег — до 5 букв или цифр, например KHR</label><input type="text" id="ce_tag" maxlength="5" value="${esc(pg.tag || '')}">
+    <label>Девиз</label><input type="text" id="ce_motto" maxlength="80" value="${esc(pg.motto || '')}" placeholder="Катаем вместе — растём вместе">
+    <label>О клубе</label><textarea id="ce_about" maxlength="700" rows="5" placeholder="Кто вы, на чём катаете, как попасть в состав">${esc(pg.about || '')}</textarea>
+    <label>Цвет клуба</label><div class="swatches"><span class="sw none ${!CE.color ? 'on' : ''}" data-col="" title="как у чемпионата" onclick="ceColor('')"></span>${(D.club_colors || []).map(col =>
+      `<span class="sw ${CE.color === col ? 'on' : ''}" data-col="${col}" style="background:${col}" onclick="ceColor('${col}')"></span>`).join('')}</div>
+    <label>Ссылки — канал, чат, YouTube (до 3)</label>${links.map((l, i) => `<div class="lrow"><input type="text" id="ce_lt${i}" maxlength="24" placeholder="Название" value="${esc(l.t || '')}">
+      <input type="text" id="ce_lu${i}" placeholder="https://… или @канал" value="${esc(l.u || '')}"></div>`).join('')}
+    <label class="chk"><input type="checkbox" id="ce_rec" ${pg.recruit ? 'checked' : ''}> <span>Набор открыт — на странице появится кнопка «Хочу в клуб», заявки придут капитану в бот</span></label>
+    <label>Логотип и обложка</label>
+    <div><button class="btn small" onclick="ceImg('logo')">${pg.logo ? 'Сменить логотип' : 'Загрузить логотип'}</button>
+      <button class="btn small" onclick="ceImg('cover')">${pg.cover ? 'Сменить обложку' : 'Загрузить обложку'}</button></div>
+    ${pg.logo || pg.cover ? `<div>${pg.logo ? `<button class="btn small" style="background:var(--card2)" onclick="ceImgClear('logo')">Убрать логотип</button>` : ''}
+      ${pg.cover ? `<button class="btn small" style="background:var(--card2)" onclick="ceImgClear('cover')">Убрать обложку</button>` : ''}</div>` : ''}
+    <div class="note" id="ce_msg" style="margin-top:8px"></div>
+    <button class="btn" onclick="ceSave()">Сохранить</button><button class="btn ghost" onclick="closeSheet()">Закрыть</button></div>`;
+  document.getElementById('sheet').classList.add('open');
+}
+function ceColor(col) { CE.color = col; document.querySelectorAll('.ced .sw').forEach(x => x.classList.toggle('on', x.dataset.col === col)); }
+async function ceSave() {
+  const v = id => document.getElementById(id).value;
+  const links = [0, 1, 2].map(i => ({ t: v('ce_lt' + i).trim(), u: v('ce_lu' + i).trim() })).filter(l => l.u);
+  document.getElementById('ce_msg').textContent = 'Сохраняю…';
+  const r = await api({ act: 'club_save', cid: CE.id, tag: v('ce_tag'), motto: v('ce_motto'), about: v('ce_about'), color: CE.color,
+    links, recruit: document.getElementById('ce_rec').checked });
+  if (!r.ok) { hap('err'); document.getElementById('ce_msg').textContent = 'Не сохранилось: ' + r.error; return; }
+  hap('ok'); closeSheet(); await load();
+}
+function ceImg(kind) {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
+  inp.onchange = async () => {
+    const f = inp.files && inp.files[0]; if (!f) return;
+    const msg = document.getElementById('ce_msg'); msg.textContent = 'Готовлю картинку…';
+    try {
+      const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(f); });
+      const [W, H] = kind === 'logo' ? [512, 512] : [1280, 540];
+      const k = Math.max(W / img.width, H / img.height), w = img.width * k, h = img.height * k;  // обрезка по центру
+      const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+      const x = cv.getContext('2d'); x.fillStyle = '#111'; x.fillRect(0, 0, W, H); x.drawImage(img, (W - w) / 2, (H - h) / 2, w, h);
+      msg.textContent = 'Загружаю…';
+      const r = await api({ act: 'club_img', cid: CE.id, kind, img: cv.toDataURL('image/jpeg', 0.86) });
+      if (!r.ok) { hap('err'); msg.textContent = 'Не получилось: ' + r.error; return; }
+      hap('ok'); msg.textContent = 'Готово — картинка на странице. Копия пришла тебе в бот.'; await load(); openClubEditor(CE.id);
+    } catch (e) { msg.textContent = 'Картинка не открылась — попробуй другую.'; }
+  };
+  inp.click();
+}
+async function ceImgClear(kind) {
+  if (!confirm(kind === 'logo' ? 'Убрать логотип?' : 'Убрать обложку?')) return;
+  const r = await api({ act: 'club_img', cid: CE.id, kind, clear: true });
+  if (!r.ok) { alert('Не получилось: ' + r.error); return; }
+  await load(); openClubEditor(CE.id);
 }
 // ---------- Картинка итогов этапа (для канала) ----------
 function fitFont(x, text, maxW, size, fam) {
