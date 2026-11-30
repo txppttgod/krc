@@ -28,7 +28,7 @@ SB_KEY = os.environ.get("SUPABASE_KEY", "")
 STATE_ID = os.environ.get("STATE_ID", "krc")  # своя строка в таблице bot_state — клубный бот её не трогает
 TITLE = "Khinkali Racing Championship"
 
-CLUB_MAX = 6          # пилотов в клубе
+CLUB_MAX = 6          # пилотов одного клуба на одном этапе (в самом клубе — без ограничений)
 SIZES = [16, 32, 64]  # размеры сетки
 # Кто может менять картинку «Регламент авто» в приложении (только один человек)
 CAR_ADMIN = int(os.environ.get("CAR_ADMIN", "5607731610") or 0)
@@ -664,9 +664,15 @@ def season_points():
 
 
 def club_points(cid, tot=None):
-    # В клубный зачёт идут очки всех нынешних пилотов клуба: ушёл пилот — его очки ушли вместе с ним
-    tot = season_points() if tot is None else tot
-    return sum(tot.get(str(u), 0) for u in S["clubs"][cid]["members"])
+    # В клубный зачёт идут очки нынешних пилотов клуба (ушёл пилот — его очки ушли вместе с ним),
+    # но с каждого этапа — не больше CLUB_MAX лучших результатов клуба
+    mem = {str(u) for u in S["clubs"][cid]["members"]}
+    total = 0
+    for st in S["stages"].values():
+        if st["state"] == "done" and st.get("season", 1) == cur_season() and not st.get("test"):
+            pts = sorted((v for u, v in st.get("pts", {}).items() if u in mem), reverse=True)
+            total += sum(pts[:CLUB_MAX])
+    return total
 
 
 # ---------- Сетка ----------
@@ -2296,7 +2302,7 @@ def public_data():
 # ---------- Меню ----------
 HELP = ("🏁 Khinkali Racing Championship — чемпионат по дрифту в CarX Drift Racing 3.\n\n"
         "• Стань пилотом (укажи ник в игре) и записывайся на этапы.\n"
-        "• Капитан создаёт клуб и добавляет до 6 пилотов. Очки пилотов идут и в личный, и в клубный зачёт.\n"
+        "• Капитан создаёт клуб и добавляет пилотов без ограничений. На этап от одного клуба — не больше 6 пилотов. Очки идут и в личный, и в клубный зачёт.\n"
         "• Квалификация — видео соло-заезда по ТЗ и твой счёт; судьи проверяют.\n"
         "• Парные заезды — 2 видео (ведёт один, потом другой). Сдаёт любой из пары. Судьи решают: победа или OMT.\n"
         "• Сетки, таблицы, регламент и прогнозы на пары — в приложении.\n"
@@ -2363,6 +2369,27 @@ def stages_menu(uid):
     send(uid, "🏁 Этапы:\n\n" + "\n\n".join(stage_desc(st) for st in sts[-4:]), kb(rows + [app_row()]))
 
 
+def club_on_stage(st, cid, but=None):
+    # пилоты клуба, записанные на этап или ждущие одобрения заявки
+    return [u for u in st["reg"] + st.get("pend", []) if u != but and (club_of(u) or {}).get("id") == cid]
+
+
+def club_pick(uid, sid, mid=None):
+    # капитан выбирает, кого из клуба записать на этап (если в клубе больше 6)
+    st = S["stages"].get(sid)
+    c = next((x for x in S["clubs"].values() if x["leader"] == uid), None)
+    if not st or not c:
+        return
+    sel = user(uid).setdefault("rgsel", {}).setdefault(sid, [u for u in c["members"] if u in st["reg"] or u in st.get("pend", [])])
+    sel[:] = [u for u in sel if u in c["members"]]
+    rows = [[b(f"{'✅' if u in sel else '▫️'} {nick(u)}" + (" · записан" if u in st["reg"] else " · заявка" if u in st.get("pend", []) else ""),
+               f"rgs:{sid}:{u}")] for u in c["members"]]
+    rows.append([b(f"📝 Записать выбранных ({len(sel)}/{CLUB_MAX})", f"rgs:{sid}:go")])
+    text = (f"👥 {c['name']} → {st['title']}\nОт клуба на этап — не больше {CLUB_MAX} пилотов. "
+            f"Отметь, кого записать (уже записанные отмечены).")
+    return edit(uid, mid, text, kb(rows)) if mid else send(uid, text, kb(rows))
+
+
 def register(uid, sid, quiet=False):
     st = S["stages"].get(sid)
     if not pilot(uid):
@@ -2373,6 +2400,10 @@ def register(uid, sid, quiet=False):
         return f"Ты отстранён от чемпионата: {S['banned'][str(uid)]}"
     if uid in st["reg"]:
         return "Ты уже записан."
+    c = club_of(uid)
+    if c and len(club_on_stage(st, c["id"], uid)) >= CLUB_MAX:
+        return (f"От клуба {c['name']} на {st['title']} уже записано {CLUB_MAX} пилотов — это максимум для клуба на этапе. "
+                "Место освободится, если кто-то из них выйдет.")
     if len(st["reg"]) >= (REG_MAX if st["qual"] else st["size"]):
         return "Мест больше нет."
     if st.get("appr") and not quiet == "approved":
@@ -2415,13 +2446,13 @@ def club_menu(uid):
         rows += [[b(f"✖️ {nick(x)}", f"cl:rm:{x}") for x in own["members"][i:i + 2]] for i in range(0, len(own["members"]), 2)]
         if uid not in own["members"]:
             rows.append([b("➕ Добавить себя", "cl:me")])
-        send(uid, f"👥 Клуб {own['name']} (ты капитан) · {len(own['members'])}/{CLUB_MAX}\n" + ("\n".join(lines) or "Пока пусто")
+        send(uid, f"👥 Клуб {own['name']} (ты капитан) · пилотов: {len(own['members'])}\n" + ("\n".join(lines) or "Пока пусто")
              + f"\n\nОчки клуба: {club_points(own['id'], tot)}", kb(rows))
         return
     if c:
         send(uid, f"👥 Ты в клубе {c['name']} (капитан {nick(c['leader'])}).", kb([[b("🚪 Выйти из клуба", "cl:leave")]]))
         return
-    send(uid, "Ты не в клубе — выступаешь соло. Клуб создаёт капитан и сам добавляет до 6 пилотов.",
+    send(uid, "Ты не в клубе — выступаешь соло. Клуб создаёт капитан и сам добавляет пилотов (сколько угодно; на этап — до 6 от клуба).",
          kb([[b("➕ Создать клуб", "cl:new")]]))
 
 
@@ -2432,8 +2463,6 @@ def join_club(uid, cid, by=None):
         return "Клуба уже нет."
     if uid in c["members"]:
         return "Ты уже в этом клубе."
-    if len(c["members"]) >= CLUB_MAX:
-        return f"В клубе уже {CLUB_MAX} пилотов."
     old = S["clubs"].get(p.get("club"))
     if old:
         old["members"] = [u for u in old["members"] if u != uid]
@@ -2697,8 +2726,6 @@ def on_text(msg, uid, aw, text):
             return
         if not target or not pilot(target):
             return send(uid, "Не нашёл такого пилота. Пусть он откроет бота, нажмёт Start и укажет ник — потом добавь его снова.")
-        if len(own["members"]) >= CLUB_MAX:
-            return send(uid, f"В клубе уже {CLUB_MAX} пилотов.")
         send(target, f"👥 Клуб {own['name']} (капитан {nick(uid)}) зовёт тебя в состав. Вступить?",
              kb([[b("✅ Вступить", f"cl:ok:{own['id']}"), b("❌ Нет", f"cl:no:{own['id']}")]]))
         return send(uid, f"Приглашение отправлено {nick(target)}.")
@@ -3074,9 +3101,37 @@ def handle_cb(cq):
         c = next((x for x in S["clubs"].values() if x["leader"] == uid), None)
         if not c:
             return answer(cq, "Ты не капитан клуба.", True)
+        if len(c["members"]) > CLUB_MAX:  # больше шести — капитан выбирает состав на этап
+            answer(cq)
+            user(uid).setdefault("rgsel", {}).pop(p[1], None)
+            return club_pick(uid, p[1])
         res = [register(u, p[1], quiet=False) for u in c["members"]]
         n_ok, n_pend = sum(r.startswith('✅') for r in res), sum(r.startswith('📝') for r in res)
         return answer(cq, f"Записано из клуба: {n_ok}" + (f", заявок организаторам: {n_pend}" if n_pend else ""), True)
+    if k == "rgs":
+        c = next((x for x in S["clubs"].values() if x["leader"] == uid), None)
+        st = S["stages"].get(p[1])
+        if not c or not st:
+            return answer(cq, "Ты не капитан клуба.", True)
+        sel = user(uid).setdefault("rgsel", {}).setdefault(p[1], [u for u in c["members"] if u in st["reg"] or u in st.get("pend", [])])
+        mid = (cq.get("message") or {}).get("message_id")
+        if p[2] == "go":
+            res = [register(u, p[1], quiet=False) for u in sel if u not in st["reg"] and u not in st.get("pend", [])]
+            user(uid)["rgsel"].pop(p[1], None)
+            n_ok, n_pend = sum(r.startswith('✅') for r in res), sum(r.startswith('📝') for r in res)
+            answer(cq, f"Записано: {n_ok}" + (f", заявок организаторам: {n_pend}" if n_pend else ""), True)
+            return club_pick(uid, p[1], mid)
+        x = int(p[2])
+        if x in st["reg"] or x in st.get("pend", []):
+            return answer(cq, f"{nick(x)} уже записан — выйти с этапа он может сам в меню.", True)
+        if x in sel:
+            sel.remove(x)
+        elif len(sel) >= CLUB_MAX:
+            return answer(cq, f"Уже выбрано {CLUB_MAX} — сними кого-то.", True)
+        elif x in c["members"]:
+            sel.append(x)
+        answer(cq)
+        return club_pick(uid, p[1], mid)
     if k == "tz":
         st = S["stages"].get(p[1])
         answer(cq)
@@ -3506,7 +3561,7 @@ def org_cb(cq, uid, p):
                 send(c["leader"], f"👥 Организатор удалил твой клуб {c['name']}.")
             log(uid, f"удалён клуб {c['name']}")
             send(uid, f"✅ Клуб {c['name']} удалён.")
-        rows = [[b(f"🗑 {x['name']} ({len(x['members'])}/{CLUB_MAX})", f"oc:ask:{x['id']}")] for x in S["clubs"].values()]
+        rows = [[b(f"🗑 {x['name']} ({len(x['members'])})", f"oc:ask:{x['id']}")] for x in S["clubs"].values()]
         return send(uid, "👥 Клубы — нажми, чтобы удалить:" if rows else "Клубов пока нет.", kb(rows + [[b("⬅️ Назад", "m:org")]]))
     if k == "sa":
         return stage_action(cq, uid, S["stages"].get(p[1]), p[2], p[3:] if len(p) > 3 else [])

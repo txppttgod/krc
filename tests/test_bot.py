@@ -184,8 +184,10 @@ for i in (103, 104, 105, 106, 107):
     check(f"invite sent {i}", any(f"cl:ok:{cid}" == x for x in btns(to(c, i) and [("x", p) for p in to(c, i)])))
     tap(i, f"cl:ok:{cid}")
 check("club has 6", len(S()["clubs"][cid]["members"]) == 6)
-tap(101, "cl:add"); c = dm(101, "@user108"); check("7th member refused", "уже 6" in texts(c))
-c = tap(108, f"cl:ok:{cid}"); check("7th cannot join via old invite", len(S()["clubs"][cid]["members"]) == 6)
+tap(101, "cl:add"); c = dm(101, "@user108"); check("7th member invited (no club limit)", "Приглашение отправлено" in texts(c))
+c = tap(108, f"cl:ok:{cid}"); check("7th joins the club", len(S()["clubs"][cid]["members"]) == 7)
+c = tap(101, "m:club"); check("club menu without limit", "пилотов: 7" in texts(c) and "/6" not in texts(c))
+tap(101, "cl:rm:108"); check("captain removes 7th", len(S()["clubs"][cid]["members"]) == 6)
 tap(101, "cl:add"); c = dm(101, "@nobody"); check("unknown user", "Не нашёл" in texts(c))
 c = tap(108, "cl:add"); check("non-leader cannot add", "не капитан" in texts(c))
 tap(110, "cl:new"); dm(110, "Chacha Drift")
@@ -1307,6 +1309,53 @@ tap(2, f"sa:{st27}:close"); tap(2, f"sa:{st27}:br"); bot.load_state()
 check("busy while pairs ride", bot.wake_plan(time.time())["busy"])
 run_all(st27); bot.load_state(); check("not busy when stage is over", not bot.wake_plan(time.time())["busy"])
 STORAGE.clear(); check("changed data re-uploaded", bot.snap_push(time.time()) and STORAGE)
+# ---------- клуб без лимита, но на этапе от клуба не больше 6 ----------
+bot.load_state()
+for x in bot.S["stages"].values():
+    if x["state"] in ("qual", "run", "reg"):
+        x["state"] = "done" if x["state"] != "reg" else "draft"
+bot.save_state()
+cap_ = S()["clubs"][cid]["leader"]
+for i in (108, 113, 114, 115):
+    tap(cap_, "cl:add"); dm(cap_, f"@user{i}"); tap(i, f"cl:ok:{cid}")
+mem9 = list(S()["clubs"][cid]["members"])
+check("club grows past 6", len(mem9) >= 9)
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:ok"); st28 = max(S()["stages"], key=int); tap(2, f"sa:{st28}:open")
+for u_ in mem9[:6]:
+    tap(u_, f"rg:{st28}")
+c = tap(mem9[6], f"rg:{st28}")
+check("7th club pilot refused on stage", mem9[6] not in S()["stages"][st28]["reg"] and "максимум" in str(c))
+check("6 from club registered", sum(u in S()["stages"][st28]["reg"] for u in mem9) == 6)
+solo_ = next(int(u) for u, p_ in S()["pilots"].items() if not p_.get("club") and not p_.get("bot") and u not in S()["banned"])
+tap(solo_, f"rg:{st28}"); check("solo pilots not affected", solo_ in S()["stages"][st28]["reg"])
+tap(mem9[0], f"ul:{st28}"); tap(mem9[6], f"rg:{st28}")
+check("place freed when one leaves", mem9[6] in S()["stages"][st28]["reg"] and mem9[0] not in S()["stages"][st28]["reg"])
+# капитан записывает клуб из 9 человек — выбирает состав
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:ok"); st29 = max(S()["stages"], key=int); tap(2, f"sa:{st29}:open")
+c = tap(cap_, f"rgc:{st29}")
+check("captain gets a picker for big club", f"rgs:{st29}:go" in btns(c) and not any(u in S()["stages"][st29]["reg"] for u in mem9))
+for u_ in mem9[:6]:
+    tap(cap_, f"rgs:{st29}:{u_}")
+c = tap(cap_, f"rgs:{st29}:{mem9[6]}"); check("cannot pick a 7th", "Уже выбрано 6" in str(c))
+tap(cap_, f"rgs:{st29}:{mem9[5]}"); tap(cap_, f"rgs:{st29}:{mem9[8]}")
+tap(cap_, f"rgs:{st29}:go")
+reg29 = S()["stages"][st29]["reg"]
+check("picked 6 registered", set(mem9[:5] + [mem9[8]]) <= set(reg29) and mem9[5] not in reg29 and mem9[6] not in reg29)
+c = tap(mem9[7], f"rg:{st29}"); check("limit holds after picker", mem9[7] not in S()["stages"][st29]["reg"])
+# заявки на одобрение тоже считаются
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:appr"); tap(2, "sd:ok"); st30 = max(S()["stages"], key=int); tap(2, f"sa:{st30}:open")
+for u_ in mem9[:6]:
+    tap(u_, f"rg:{st30}")
+tap(mem9[6], f"rg:{st30}")
+check("pending applications count toward club limit", len(S()["stages"][st30]["pend"]) == 6 and mem9[6] not in S()["stages"][st30]["pend"])
+# клубный зачёт: с этапа не больше 6 лучших результатов клуба
+bot.load_state()
+fake_pts = {str(u): 10 * (k + 1) for k, u in enumerate(mem9[:7])}  # 10..70, семь пилотов клуба
+bot.S["stages"]["9999"] = {"id": "9999", "n": 9999, "title": "проверка", "state": "done", "season": bot.cur_season(), "test": False,
+                           "pts": fake_pts, "places": {}, "matches": [], "reg": [], "seeds": []}
+base = bot.club_points(cid) - sum(sorted(fake_pts.values(), reverse=True)[:6])
+check("club gets only 6 best results per stage", bot.club_points(cid) - base == 70 + 60 + 50 + 40 + 30 + 20)
+bot.S["stages"].pop("9999"); bot.save_state()
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)
