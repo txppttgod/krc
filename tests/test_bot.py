@@ -51,6 +51,10 @@ def fake_post(url, json=None, **kw):
         return Resp({"ok": True, "result": {"message_id": 1000 + len(calls)}})
     if method == "sendPhoto":  # как Телеграм: возвращаем размеры фото с file_id
         return Resp({"ok": True, "result": {"message_id": 1000 + len(calls), "photo": [{"file_id": "ph_s"}, {"file_id": f"ph_{len(calls)}"}]}})
+    if method == "getChatMember" and (json or {}).get("chat_id") == -100888:  # чат, где боту запрещено писать
+        return Resp({"ok": True, "result": {"status": "restricted", "can_send_messages": False}})
+    if method == "getChat" and (json or {}).get("chat_id") == "@krc_chat":
+        return Resp({"ok": True, "result": {"id": -100555, "title": "KRC Chat", "type": "supergroup", "username": "krc_chat"}})
     if method == "getChatMember":
         ok_admin = (json or {}).get("chat_id") != -100999  # канал -100999 — бот там не админ
         return Resp({"ok": True, "result": {"status": "administrator" if ok_admin else "member", "can_post_messages": ok_admin}})
@@ -163,7 +167,7 @@ c = dm(101, "/cancel"); check("cancel", "Отменено" in texts(c))
 c = dm(101, "просто текст"); check("unknown text hint", "/menu" in texts(c))
 mid[0] += 1; calls.clear(); bot.load_state()
 bot.handle({"message_id": mid[0], "chat": {"id": -100, "type": "supergroup"}, "from": U(101), "text": "/start@krc_bot"})
-check("group command points to DM", "t.me/krc_bot" in texts(calls))
+check("group command points to DM", "t.me/krc_bot" in str(calls) and "/stages" in texts(calls))
 
 # ---------- роли ----------
 dm(2, "/start"); dm(11, "/start"); dm(12, "/start"); dm(13, "/start")
@@ -1501,6 +1505,123 @@ bot.app_api({"init": init_for(capA), "act": "club_save", "cid": cid, "tag": "KHR
 dm(P, f"/start joinc_{cid}"); tap(P, f"cl:req:{cid}"); calls.clear(); tap(capA, f"cl:acc:{cid}:{P}")
 check("accepted request still needs current captain", P in S()["clubs"][ns]["members"] and any(q.get("chat_id") == capB and f"cl:mvok:{P}" in str(q) for m, q in calls))
 tap(capB, f"cl:mvok:{P}"); check("request move completes after release", P in S()["clubs"][cid]["members"] and P not in S()["clubs"][ns]["members"])
+# ---------- чат чемпионата вместо канала ----------
+GM = [9000]
+
+
+def gmsg(chat_id, uid, text=None, **extra):
+    GM[0] += 1
+    calls.clear(); bot.load_state()
+    bot.handle(dict({"message_id": GM[0], "chat": {"id": chat_id, "type": "supergroup", "title": "KRC Chat", "username": "krc_chat"},
+                     "from": U(uid), **({"text": text} if text else {})}, **extra))
+    bot.save_state()
+    return calls
+
+
+c = gmsg(-100555, 101, "/setchat"); check("only owner connects chat", "владелец" in texts(c) and (S().get("channel") or {}).get("id") != -100555)
+c = gmsg(-100888, 1, "/setchat"); check("chat where bot cannot write refused", "не может писать" in texts(c) and (S().get("channel") or {}).get("id") != -100888)
+c = gmsg(-100555, 1, "/setchat")
+check("owner connects chat with /setchat", S()["channel"]["id"] == -100555 and S()["channel"]["kind"] == "chat"
+      and any(q.get("chat_id") == -100555 and "подключён" in q.get("text", "") for m, q in c))
+check("chat link in app", bot.public_data()["chat"]["url"] == "https://t.me/krc_chat")
+tap(1, "chn:off"); tap(1, "chn:set"); c = dm(1, "https://t.me/krc_chat")
+check("connect chat by t.me link", S()["channel"]["id"] == -100555 and S()["channel"]["un"] == "krc_chat" and "Чат «KRC Chat»" in texts(c))
+c = gmsg(-100555, 150, "/help"); check("chat help", "/stages" in texts(c) and "/live" in texts(c))
+c = gmsg(-100555, 150, "/app"); check("chat app link", "example.com/app" in str(c))
+c = gmsg(-100555, 150, "/top@other_bot"); check("other bots' commands ignored", not c)
+c = gmsg(-100555, 150, "/top@krc_bot"); check("own command with bot name works", "Личный зачёт" in texts(c))
+bot.load_state()
+for x in bot.S["stages"].values():
+    if x["state"] in ("qual", "run", "reg"):
+        x["state"] = "done" if x["state"] != "reg" else "draft"
+bot.save_state()
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:ok"); st31 = max(S()["stages"], key=int)
+calls.clear(); tap(2, f"sa:{st31}:open")
+check("registration posted to chat and pinned", any(m == "sendMessage" and q.get("chat_id") == -100555 and "Открыта регистрация" in q.get("text", "") for m, q in calls)
+      and any(m == "pinChatMessage" and q.get("chat_id") == -100555 for m, q in calls) and S()["channel"].get("pin"))
+c = gmsg(-100555, 150, "/stages"); check("/stages in chat with sign-up", "Записаться" in str(c) and f"rg_{st31}" in str(c))
+for u_ in (101, 102):
+    tap(u_, f"rg:{st31}")
+tap(2, f"sa:{st31}:close"); tap(2, f"sa:{st31}:br")
+c = gmsg(-100555, 150, "/live"); check("/live in chat", "решено пар" in texts(c) and "катают" in texts(c))
+run_all(st31)
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:ok"); st32 = max(S()["stages"], key=int)
+old_pin = S()["channel"]["pin"]; calls.clear(); tap(2, f"sa:{st32}:open")
+check("previous registration unpinned", any(m == "unpinChatMessage" and q.get("message_id") == old_pin for m, q in calls))
+bot._greet["t"] = 0
+c = gmsg(-100555, 170, new_chat_members=[{"id": 777, "first_name": "Новичок", "is_bot": False}])
+check("new member greeted", any("добро пожаловать" in q.get("text", "") for m, q in c))
+c = gmsg(-100555, 171, new_chat_members=[{"id": 778, "first_name": "Ещё", "is_bot": False}]); check("no greeting spam", not c)
+c = gmsg(-100444, 170, new_chat_members=[{"id": 779, "first_name": "Чужой", "is_bot": False}]); check("no greeting in other chats", not c)
+# ---------- темы чата KRC: что куда публикуется ----------
+def tmsg(uid, text=None, thread=None, **extra):
+    GM[0] += 1
+    calls.clear(); bot.load_state()
+    m_ = {"message_id": GM[0], "chat": {"id": -100321, "type": "supergroup", "title": "Khinkali Racing Championship",
+                                        "username": "Khinkali_Racing_Championship"}, "from": U(uid)}
+    if text:
+        m_["text"] = text
+    if thread:
+        m_.update(message_thread_id=thread, is_topic_message=True)
+    bot.handle(dict(m_, **extra)); bot.save_state()
+    return calls
+
+
+in_topic = lambda c_, th: [q for m, q in c_ if (q or {}).get("message_thread_id") == th]
+c = tmsg(1, "/setchat", thread=4)
+check("KRC chat topics set on connect", S()["channel"]["id"] == -100321 and S()["channel"]["topics"] == {"news": 12, "judge": 6, "clubs": 8}
+      and in_topic(c, 4))
+c = tmsg(150, "/top", thread=4); check("command answered in its topic", in_topic(c, 4) and "Личный зачёт" in texts(c))
+bot.load_state()
+for x in bot.S["stages"].values():
+    if x["state"] in ("qual", "run", "reg"):
+        x["state"] = "done" if x["state"] != "reg" else "draft"
+bot.save_state()
+tap(2, "st:new"); tap(2, "sd:jn"); tap(2, "sd:ok"); st33 = max(S()["stages"], key=int)
+tap(2, f"sj:{st33}:add"); dm(2, "@user11")
+calls.clear(); tap(2, f"sa:{st33}:open")
+check("registration goes to «Новости»", any(m == "sendMessage" and q.get("chat_id") == -100321 and q.get("message_thread_id") == 12
+                                           and "Открыта регистрация" in q.get("text", "") for m, q in calls)
+      and any(m == "pinChatMessage" for m, q in calls))
+for u_ in (101, 102, 103, 104):
+    tap(u_, f"rg:{st33}")
+tap(2, f"sa:{st33}:qual")
+r33 = S()["stages"][st33]
+for u_ in (101, 102, 103, 104):
+    VN[0] += 1; dm(u_, video={"file_id": f"qv{VN[0]}", "file_unique_id": f"QV{VN[0]}"}); dm(u_, "80")
+calls.clear(); tap(11, f"jq:{st33}:101:ok")
+check("qualification decision to «Судейское решение»", any(q.get("message_thread_id") == 6 and "квалификация" in q.get("text", "") for m, q in calls))
+for u_ in (102, 103, 104):
+    tap(11, f"jq:{st33}:{u_}:ok")
+calls.clear(); tap(2, f"sa:{st33}:qbuild")
+m33 = next(m for m in S()["stages"][st33]["matches"] if m["open"] and not m["done"] and not m["bye"])
+VN[0] += 1; dm(m33["pa"], video={"file_id": f"tv{VN[0]}", "file_unique_id": f"TV{VN[0]}"}); tap(m33["pa"], "up:lead:a")
+VN[0] += 1; dm(m33["pa"], video={"file_id": f"tv{VN[0]}", "file_unique_id": f"TV{VN[0]}"}); tap(m33["pa"], "up:send")
+calls.clear(); tap(11, f"jx:{st33}:{m33['id']}:0:track")
+check("rejected run to «Судейское решение»", any(q.get("message_thread_id") == 6 and "не принят" in q.get("text", "") for m, q in calls))
+VN[0] += 1; dm(m33["pa"], video={"file_id": f"tv{VN[0]}", "file_unique_id": f"TV{VN[0]}"}); tap(m33["pa"], "up:lead:a")
+VN[0] += 1; dm(m33["pa"], video={"file_id": f"tv{VN[0]}", "file_unique_id": f"TV{VN[0]}"}); tap(m33["pa"], "up:send")
+calls.clear(); tap(11, f"jv:{st33}:{m33['id']}:1:a")
+check("pair decision to «Судейское решение»", any(q.get("message_thread_id") == 6 and "Побеждает" in q.get("text", "") and "•" in q.get("text", "")
+                                                for m, q in calls))
+m33b = next(m for m in S()["stages"][st33]["matches"] if m["open"] and not m["done"] and not m["bye"])
+calls.clear(); tap(2, f"mr:{st33}:{m33b['id']}:a")
+check("technical win to «Судейское решение»", any(q.get("message_thread_id") == 6 and "Техническая победа" in q.get("text", "") for m, q in calls))
+check("bracket image to «Новости»", any(m == "sendPhoto" and q.get("message_thread_id") == 12 for m, q in calls))
+calls.clear(); tap(2, f"sa:{st33}:undo:{m33['id']}:b")
+check("organizer override to «Судейское решение»", any(q.get("message_thread_id") == 6 and "отменил решение" in q.get("text", "") for m, q in calls))
+calls.clear(); r_ = bot.app_api({"init": init_for(S()["clubs"][ns]["leader"]), "act": "club_save", "cid": ns, "tag": "NS", "motto": "Ночью быстрее",
+                                 "about": "Нужен руль и 2 часа в день", "recruit": True}); bot.save_state()
+check("club recruiting to «Клубы»", any(q.get("message_thread_id") == 8 and "набирает пилотов" in q.get("text", "") and "joinc_" in str(q)
+                                       for m, q in calls))
+calls.clear(); bot.app_api({"init": init_for(S()["clubs"][ns]["leader"]), "act": "club_save", "cid": ns, "tag": "NS", "recruit": True}); bot.save_state()
+check("no repeat recruiting post", not any(q.get("message_thread_id") == 8 for m, q in calls))
+c = tmsg(150, "/topic judge", thread=6); check("only owner sets topics", "владелец" in texts(c))
+c = tmsg(1, "/topic judge", thread=99); check("owner moves judge topic", S()["channel"]["topics"]["judge"] == 99 and "тема 99" in texts(c))
+tmsg(1, "/topic judge", thread=6)
+tap(1, "chn:off"); tap(1, "chn:set"); dm(1, "@krc_chat")
+calls.clear(); tap(2, f"mr:{st33}:{next(m for m in S()['stages'][st33]['matches'] if m['open'] and not m['done'] and not m['bye'])['id']}:a")
+check("no topics: decisions not posted to chat", not any(q.get("chat_id") == -100555 and "Техническая победа" in (q.get("text") or "") for m, q in calls))
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)

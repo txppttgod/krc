@@ -172,8 +172,10 @@ def app_row():
     return [{"text": "📱 Приложение чемпионата", "web_app": {"url": APP_URL}}] if APP_URL else None
 
 
-def send(chat, text, markup=None):
+def send(chat, text, markup=None, thread=None):
     p = {"chat_id": chat, "text": text[:4096]}
+    if thread and thread != 1:  # тема форума (General — без номера)
+        p["message_thread_id"] = thread
     if markup:
         p["reply_markup"] = markup
     res = api("sendMessage", p).get("result")
@@ -383,11 +385,31 @@ def url_btn(text, url):
     return {"text": text, "url": url} if url else None
 
 
-def post_channel(text, rows=None):
+# Темы чата KRC (t.me/Khinkali_Racing_Championship): номер темы = номер сообщения, которым её создали.
+# Новости — объявления этапов; Судейское решение — решения по заездам; Клубы — наборы в клубы; General — вход новичков.
+TOPICS_DEFAULT = {"khinkali_racing_championship": {"news": 12, "judge": 6, "clubs": 8}}
+TOPIC_KINDS = {"news": "Новости — объявления этапов, сетки, итоги", "judge": "Судейское решение — решения по заездам",
+               "clubs": "Клубы — объявления о наборе в клубы"}
+
+
+def topic(kind):
+    # номер темы для такого вида сообщений; None — в общий чат (или некуда, для судейских и клубных)
+    return ((S.get("channel") or {}).get("topics") or {}).get(kind)
+
+
+def post_channel(text, rows=None, pin=False, kind="news"):
     ch = S.get("channel")
     if not ch:
         return 0
-    return send(ch["id"], text, kb(rows) if rows else None)
+    if kind != "news" and not topic(kind):
+        return 0  # судейские решения и клубные наборы — только в свою тему, общий чат ими не засоряем
+    mid = send(ch["id"], text, kb(rows) if rows else None, topic(kind))
+    if pin and mid:  # закреп получится, только если у бота есть право закреплять — иначе просто без закрепа
+        if ch.get("pin"):
+            api("unpinChatMessage", {"chat_id": ch["id"], "message_id": ch["pin"]})
+        if api("pinChatMessage", {"chat_id": ch["id"], "message_id": mid, "disable_notification": True}).get("ok"):
+            ch["pin"] = mid
+    return mid
 
 
 def links(sid=None):
@@ -396,26 +418,51 @@ def links(sid=None):
              url_btn("📱 Сетка и таблицы", APP_URL)]]
 
 
-def set_channel(uid, chat_id, title):
+def chat_check(chat_id, kind):
+    # может ли бот писать туда: в канал — только админом с правом публикации, в чат — участником, которому можно писать
     me = int(TOKEN.split(":")[0]) if TOKEN.split(":")[0].isdigit() else 0
     m = api("getChatMember", {"chat_id": chat_id, "user_id": me}).get("result")
-    if not isinstance(m, dict) or m.get("status") not in ("administrator", "creator") or m.get("can_post_messages") is False:
-        return send(uid, "Бот не админ в этом канале. Добавь его в администраторы с правом публиковать сообщения и попробуй ещё раз.")
-    S["channel"] = {"id": chat_id, "title": title or str(chat_id)}
+    if not isinstance(m, dict):
+        return "Бот не видит этот чат — сначала добавь его туда."
+    if kind == "channel":
+        if m.get("status") not in ("administrator", "creator") or m.get("can_post_messages") is False:
+            return "Бот не админ в этом канале. Добавь его в администраторы с правом публиковать сообщения и попробуй ещё раз."
+    elif m.get("status") in ("left", "kicked") or (m.get("status") == "restricted" and m.get("can_send_messages") is False):
+        return "Бот не может писать в этот чат — добавь его участником (лучше админом, чтобы он мог закреплять регистрацию)."
+    return None
+
+
+def set_channel(uid, chat_id, title, kind="channel", username=None, reply_to=None, thread=None):
+    err = chat_check(chat_id, kind)
+    if err:
+        return send(reply_to or uid, err, thread=thread if reply_to else None)
+    S["channel"] = {"id": chat_id, "title": title or str(chat_id), "kind": kind, "un": username or "",
+                    "topics": dict(TOPICS_DEFAULT.get((username or "").lower(), {}))}
     user(uid).pop("aw", None)
-    log(uid, f"подключён канал {S['channel']['title']}")
-    send(uid, f"✅ Канал «{S['channel']['title']}» подключён. Бот будет публиковать: открытие регистрации, старт сетки, финал, итоги этапов и новости.")
+    where = "Чат" if kind != "channel" else "Канал"
+    log(uid, f"подключён {where.lower()} {S['channel']['title']}")
+    tp = S["channel"]["topics"]
+    send(uid, f"✅ {where} «{S['channel']['title']}» подключён. Бот будет публиковать: открытие регистрации (и закреплять её, "
+              "если у него есть право закрепа), старт сетки, картинки сетки после раундов, финал, итоги этапов и новости."
+         + ("\n\nТемы чата: " + "; ".join(TOPIC_KINDS[k].split(" — ")[0] + f" (тема {v})" for k, v in tp.items())
+            + ". Поменять — /topic в нужной теме." if tp else "")
+         + ("\n\nВ чате работают команды: /stages, /live, /top, /app, /help. Новых участников бот приветствует." if kind != "channel" else ""))
+    if reply_to and reply_to != uid:
+        send(reply_to, f"✅ Этот чат подключён к {TITLE}: сюда будут приходить объявления этапов, сетки и итоги. Команды — /help.",
+             thread=thread)
+        return None
     return channel_menu(uid)
 
 
 def channel_menu(uid):
     ch = S.get("channel")
-    rows = [[b("🔗 Подключить канал" if not ch else "🔁 Сменить канал", "chn:set")]]
+    rows = [[b("🔗 Подключить чат или канал" if not ch else "🔁 Сменить чат или канал", "chn:set")]]
     if ch:
         rows.append([b("🧪 Тестовый пост", "chn:test"), b("✖️ Отключить", "chn:off")])
     rows.append([b("⬅️ Назад", "m:org")])
-    send(uid, "📣 Канал чемпионата: " + (f"«{ch['title']}»" if ch else "не подключён")
-         + "\n\nБот сам публикует: открытие регистрации, старт сетки, финал, итоги этапов (тестовые этапы — нет) и новости.", kb(rows))
+    kind = "" if not ch else (" (канал)" if ch.get("kind", "channel") == "channel" else " (чат)")
+    send(uid, "📣 Чат или канал чемпионата: " + (f"«{ch['title']}»{kind}" if ch else "не подключён")
+         + "\n\nБот сам публикует: открытие регистрации, старт сетки, картинки сетки, финал, итоги этапов (тестовые этапы — нет) и новости.", kb(rows))
 
 
 def backup(uid=None):
@@ -694,10 +741,18 @@ def club_save(uid, req):
             return {"ok": False, "error": f"«{str(x.get('u'))[:40]}» не похоже на ссылку — нужна вида https://… или @канал"}
         links.append({"t": str(x.get("t") or "").strip()[:24] or u.split("//", 1)[1][:24], "u": u})
     pg = c.setdefault("page", {})
+    was_rec = bool(pg.get("recruit"))
     pg.update(tag=re.sub(r"[^0-9A-Za-zА-Яа-яЁё]", "", str(req.get("tag") or ""))[:5].upper(),
               motto=str(req.get("motto") or "").strip()[:80], about=str(req.get("about") or "").strip()[:700],
               color=req.get("color") if req.get("color") in CLUB_COLORS else "", links=links, recruit=bool(req.get("recruit")))
     log(uid, f"оформлена страница клуба {c['name']}")
+    if pg["recruit"] and not was_rec:  # открыли набор — объявление в теме «Клубы»
+        post_channel(f"📢 Клуб {c['name']}{' [' + pg['tag'] + ']' if pg.get('tag') else ''} набирает пилотов!"
+                     + (f"\n«{pg['motto']}»" if pg.get("motto") else "") + f"\nКапитан: {nick(c['leader'])} · пилотов: {len(c['members'])}"
+                     + (f"\n\n{pg['about'][:600]}" if pg.get("about") else ""),
+                     [[url_btn("📄 Страница клуба", f"{APP_URL}?club={c['id']}") if APP_URL else None,
+                       url_btn("📝 Хочу в клуб", f"https://t.me/{BOT_USERNAME}?start=joinc_{c['id']}") if BOT_USERNAME else None]],
+                     kind="clubs")
     return {"ok": True}
 
 
@@ -1049,7 +1104,7 @@ def round_posts(st):
         for o in set(OWNER_IDS) | set(S["orgs"]):
             send_photo(o, img, cap)
         if not st.get("test") and S.get("channel"):
-            send_photo(S["channel"], img, cap + "\n" + "Сетка целиком — в приложении.")
+            send_photo(S["channel"]["id"], img, cap + "\n" + "Сетка целиком — в приложении.", topic("news"))
 
 
 def stage_places(st):
@@ -1356,6 +1411,11 @@ def qual_close_msgs(st, uid, text):
         edit(int(j), mid, text)
 
 
+def qual_post(st, text):
+    if not st.get("test"):
+        post_channel(f"⏱ {st['title']} · квалификация\n{text}", kind="judge")
+
+
 def qual_judge(cq, sid, uid, act):
     j = cq["from"]["id"]
     st = S["stages"].get(sid)
@@ -1367,10 +1427,12 @@ def qual_judge(cq, sid, uid, act):
     if act == "ok":
         run.update(st="ok", judge=j)
         qual_close_msgs(st, uid, f"✅ Квалификация {nick(uid)}: {run['score']:g} — засчитал {nick(j)}")
+        qual_post(st, f"✅ {nick(uid)}: {run['score']:g} — засчитано ({nick(j)})")
         send(uid, f"✅ Квалификация засчитана: {run['score']:g} очков.")
     elif act == "no":
         run.update(st="no", judge=j)
         qual_close_msgs(st, uid, f"❌ Квалификация {nick(uid)} отклонена ({nick(j)})")
+        qual_post(st, f"❌ {nick(uid)}: заезд не по ТЗ ({nick(j)}) — можно прислать новый")
         send(uid, "❌ Судья отклонил квалификацию: заезд не по ТЗ. Можешь прислать новое видео, пока квалификация открыта.")
     elif act == "fix":
         user(j)["aw"] = f"qfix:{sid}:{uid}"
@@ -1654,6 +1716,10 @@ def judge_vote(cq, sid, mid, ti, c):
         return
     t["res"] = res
     votes_txt = "\n".join(f"• {nick(int(x))}: {choice_name(m, v)}" for x, v in t["votes"].items())
+    if not st.get("test") and not st.get("duel"):
+        post_channel(f"⚖️ {st['title']} · {m['name']}\n{side_name(m, 'a')} vs {side_name(m, 'b')}\n"
+                     + (f"🔁 OMT — перезаезд (было OMT: {m['omt'] + 1})" if res == "omt" else f"🏁 Побеждает {choice_name(m, res)}")
+                     + f"\n{votes_txt}", kind="judge")
     for jj, mmid in t["jm"].items():
         edit(int(jj), mmid, vote_text(st, m, int(ti)) + f"\n\nРешение: {choice_name(m, res)}\n{votes_txt}")
     if res == "omt":
@@ -1715,6 +1781,9 @@ def reject_try(st, m, t, j, why):
         edit(int(jj), mmid, vote_text(st, m, m["tries"].index(t)).replace("\n\nКто выиграл пару?", "")
              + f"\n\n🚫 Заезд не принят ({nick(j)}): {why}. Ждём новые видео.")
     restart_deadline(m)
+    if not st.get("test") and not st.get("duel"):
+        post_channel(f"🚫 {st['title']} · {m['name']}\n{side_name(m, 'a')} vs {side_name(m, 'b')}\nЗаезд не принят ({nick(j)}): {why}. "
+                     "Пилоты перекатывают, OMT не тратится.", kind="judge")
     has_tz = bool(st.get("tz", {}).get("b"))
     for x in (m["pa"], m["pb"]):
         send(x, f"🚫 {st['title']} · {m['name']}: судья не принял заезд — {why}.\n\n"
@@ -1826,6 +1895,9 @@ def protest_vote(cq, sid, mid, c):
         return
     pr["res"] = res
     txt = "\n".join(f"• {nick(int(x))}: {'OMT' if v == 'omt' else 'оставить'}" for x, v in pr["votes"].items())
+    if not st.get("test"):
+        post_channel(f"📣 {st['title']} · {m['name']}\nПротест {nick(pr.get('by')) if pr.get('by') else ''} "
+                     + ("принят — перезаезд" if res == "omt" else "отклонён — решение остаётся") + f"\n{txt}", kind="judge")
     for jj, mmid in pr["jm"].items():
         edit(int(jj), mmid, f"📣 Протест · {m['name']}: {'принят — OMT' if res == 'omt' else 'отклонён'}\n{txt}")
     if res == "keep":
@@ -2091,9 +2163,10 @@ def upload_photo(chat, data, caption=""):
     return None
 
 
-def send_photo(chat, data, caption=""):
+def send_photo(chat, data, caption="", thread=None):
     try:
-        r = requests.post(f"{API}/sendPhoto", data={"chat_id": chat, "caption": caption[:1024]},
+        r = requests.post(f"{API}/sendPhoto", data=dict({"chat_id": chat, "caption": caption[:1024]},
+                                                       **({"message_thread_id": thread} if thread and thread != 1 else {})),
                           files={"photo": ("krc.jpg", data, "image/jpeg")}, timeout=60).json()
         if not r.get("ok"):
             print(f"Телеграм отказал (sendPhoto): {r.get('description')}")
@@ -2137,6 +2210,9 @@ def set_result(st, m, side, who=None):
     win, lose = (m["pa"], m["pb"]) if side == "a" else (m["pb"], m["pa"])
     m.update(done=True, w=win, l=lose, manual=True, dec_t=int(time.time()))
     log(who, f"{st['title']} · {m['name']}: вручную {nick(win)} > {nick(lose)}")
+    if not st.get("test"):
+        post_channel(f"🛠 {st['title']} · {m['name']}\n{nick(win)} vs {nick(lose)}\nТехническая победа {nick(win)} — решение организатора.",
+                     kind="judge")
     for p in (win, lose):
         send(p, f"⚖️ Организатор поставил результат · {m['name']}: побеждает {nick(win)}.")
     advance(st)
@@ -2244,6 +2320,9 @@ def annul_result(st, m, mode, who=None):
         what = f"победа {nick(new_w)}"
     for j in voters - {m["pa"], m["pb"], who}:
         send(j, f"ℹ️ {st['title']} · {m['name']}: организатор отменил решение судей ({what}).")
+    if not st.get("test"):
+        post_channel(f"↩️ {st['title']} · {m['name']}\n{nick(m['pa'])} vs {nick(m['pb'])}\nОрганизатор отменил решение судей: {what}.",
+                     kind="judge")
     if st["state"] == "done":
         st.update(state="run", places={}, pts={})
     log(who, f"{st['title']} · {m['name']}: решение отменено — {what}" + (f", сброшено следующих пар: {len(cascade)}" if cascade else ""))
@@ -2402,6 +2481,8 @@ def public_data():
     return {"title": TITLE, "bot": BOT_USERNAME, "stages": stages, "pilots": pilots, "clubs": clubs, "content": content,
             "points": S["points"], "club_max": CLUB_MAX, "season": S["season"], "seasons": S["seasons"][::-1],
             "snap": SNAP_URL, "ts": int(time.time()), "club_colors": CLUB_COLORS,
+            "chat": {"title": S["channel"]["title"], "url": f"https://t.me/{S['channel']['un']}", "kind": S["channel"].get("kind", "channel")}
+            if (S.get("channel") or {}).get("un") else None,
             "mvp": {"open": mvp_open(), "until": (S.get("mvp") or {}).get("until"), "n": len((S.get("mvp") or {}).get("votes", {})) if mvp_open() else 0,
                     "riders": [pilot(x)["pid"] for x in season_riders() if pilot(x)] if mvp_open() else []},
             "news": S["news"][:10], "car_rules": S.get("car_rules") or CAR_RULES,
@@ -2679,7 +2760,7 @@ def org_menu(uid):
              [b("📰 Новости", "nw"), b("🔢 Очки", "pt")], [b("⛔ Отстранения", "bn"), b("⚠️ Предупреждения", "wn")],
              [b("📊 Судьи", "js"), b("⚔️ Дуэли", "du")],
              [b("👔 Организаторы", "og:list"), b("🏆 Сезон", "ss")] if is_owner(uid) else None,
-             [b("📣 Канал", "chn"), b("💾 Бэкап", "bk")] if is_owner(uid) else None,
+             [b("📣 Чат / канал", "chn"), b("💾 Бэкап", "bk")] if is_owner(uid) else None,
              [b("🚗 Фото регламента авто", "rc")] if uid == CAR_ADMIN else None, app_row()]
     send(uid, f"⚙️ Организатор · {S['season']['name']}: этапы, регламент, судьи.", kb(rows))
 
@@ -2840,7 +2921,7 @@ def on_text(msg, uid, aw, text):
         return send(uid, f"⚠️ {nick(x)} получил предупреждение.")
     if aw == "chn_set":
         u["aw"] = aw
-        return send(uid, "Перешли пост из канала или напиши его @адрес. Отмена — /cancel.")
+        return send(uid, "Пришли @адрес чата или канала (или ссылку t.me/…), либо напиши /setchat прямо в чате. Отмена — /cancel.")
     if aw == "ban" and is_org(uid):
         x = find_pilot_uid(text)
         if not x:
@@ -3100,6 +3181,7 @@ def on_text(msg, uid, aw, text):
         if run and run["st"] == "wait":
             run.update(score=score, st="ok", judge=uid, fixed=True)
             qual_close_msgs(st, int(pu), f"✏️ Квалификация {nick(int(pu))}: исправлено на {score:g} ({nick(uid)})")
+            qual_post(st, f"✅ {nick(int(pu))}: {score:g} — засчитано, судья исправил счёт ({nick(uid)})")
             send(int(pu), f"✅ Квалификация засчитана, судья исправил счёт: {score:g}.")
         return
     send(uid, "Не понял. /menu — главное меню.")
@@ -3159,16 +3241,98 @@ def mark_videos(*vus):
     del S["vids"][:-3000]
 
 
+_greet = {"t": 0}
+
+
+def group_links():
+    return [[url_btn("🤖 Бот чемпионата", f"https://t.me/{BOT_USERNAME}") if BOT_USERNAME else None, url_btn("📱 Приложение", APP_URL)]]
+
+
+def group_msg(msg, chat, frm):
+    # бот в чате или группе: команды для всех, подключение чата владельцем и приветствие новичков
+    cid = chat.get("id")
+    th = msg.get("message_thread_id") if msg.get("is_topic_message") else None
+
+    def gsend(c_, t_, m_=None):  # ответы — в ту же тему, где спросили
+        return send(c_, t_, m_, th)
+    gtext = (msg.get("text") or "").strip()
+    cmd = gtext.split(" ")[0].lower()
+    if "@" in cmd:  # /top@другой_бот — не нам
+        cmd, to_ = cmd.split("@", 1)
+        if BOT_USERNAME and to_ != BOT_USERNAME.lower():
+            return
+    joined = [m for m in msg.get("new_chat_members", []) if not m.get("is_bot")]
+    ch = S.get("channel") or {}
+    if joined and ch.get("id") == cid:
+        if time.time() - _greet["t"] > 120:  # не чаще раза в 2 минуты — без спама при массовом входе
+            _greet["t"] = time.time()
+            names = ", ".join(m.get("first_name") or m.get("username") or "пилот" for m in joined[:5])
+            tp = ch.get("topics") or {}
+            gsend(cid, f"👋 {names}, добро пожаловать в чат {TITLE}!\n"
+                      + ("Объявления этапов — в теме «Новости», решения судей — в «Судейское решение», наборы в клубы — в «Клубы», "
+                         "болтать — в «Общение». " if tp else "Здесь объявления этапов, сетки и итоги. ")
+                      + "Стать пилотом и записаться на этап — в боте, сетки и таблицы — в приложении. Команды: /stages, /live, /top.",
+                 kb(group_links()))
+        return
+    if not frm or not cmd.startswith("/"):
+        return
+    if cmd == "/setchat":
+        if not is_owner(frm["id"]):
+            return gsend(cid, "Подключить чат может только владелец чемпионата.")
+        return set_channel(frm["id"], cid, chat.get("title"), "channel" if chat.get("type") == "channel" else "chat",
+                           chat.get("username"), reply_to=cid, thread=th)
+    if cmd == "/topic":
+        if not is_owner(frm["id"]):
+            return gsend(cid, "Настраивать темы может только владелец чемпионата.")
+        if ch.get("id") != cid:
+            return gsend(cid, "Сначала подключи этот чат: /setchat.")
+        arg = gtext.split(" ", 1)[1].strip().lower() if " " in gtext else ""
+        tps = ch.setdefault("topics", {})
+        if arg in TOPIC_KINDS:
+            if th:
+                tps[arg] = th
+            else:
+                tps.pop(arg, None)
+            log(frm["id"], f"тема чата для «{arg}»: {th or 'общий чат'}")
+        return gsend(cid, "🧵 Темы для сообщений бота:\n" + "\n".join(
+            f"• {k} — {v}: " + (f"тема {tps[k]}" if tps.get(k) else ("общий чат" if k == "news" else "не публикуется")) for k, v in TOPIC_KINDS.items())
+            + "\n\nЧтобы назначить — напиши в нужной теме /topic news, /topic judge или /topic clubs.")
+    if cmd == "/top":
+        return gsend(cid, top_text(), kb([[url_btn("📱 Все таблицы", APP_URL)]]))
+    if cmd in ("/stages", "/stage"):
+        sts = stage_list(["reg", "qual", "run"]) or stage_list(["done"])[-1:]
+        if not sts:
+            return gsend(cid, "Этапов пока нет — следите за объявлениями.", kb(group_links()))
+        st = sts[0]
+        rows = links(st["id"] if st["state"] == "reg" and not st.get("closed") else None)
+        return gsend(cid, stage_desc(st) + (f"\n\n{days_text(st)}" if st.get("days") else ""), kb(rows))
+    if cmd in ("/live", "/pairs"):
+        st = next(iter(stage_list(["run"])), None)
+        if not st:
+            return gsend(cid, "Сейчас пары не едут. Ближайший этап — /stages.")
+        open_m = [m for m in st["matches"] if m["open"] and not m["done"] and not m["bye"]]
+        done = sum(1 for m in st["matches"] if m["done"] and not m["bye"])
+        total = sum(1 for m in st["matches"] if not m["bye"])
+        lines = [f"• {m['name']}: {nick(m['pa'])} vs {nick(m['pb'])} — {'у судей' if try_open(m) else 'катают'}" for m in open_m[:15]]
+        return gsend(cid, f"📡 {st['title']} · решено пар {done} из {total}\n\n" + ("\n".join(lines) or "Открытых пар нет — ждём следующий раунд."),
+                    kb([[url_btn("📱 Сетка в приложении", APP_URL)]]))
+    if cmd == "/app":
+        return gsend(cid, "📱 Сетки, таблицы, страницы клубов и регламент — в приложении чемпионата.", kb(group_links()))
+    if cmd in ("/help", "/start"):
+        tp = (S.get("channel") or {}).get("topics") or {}
+        return gsend(cid, f"🏁 {TITLE}\n\n/stages — текущий этап и регистрация\n/live — какие пары едут сейчас\n/top — таблица сезона\n"
+                         "/app — приложение\n\nСтать пилотом, записаться, сдать заезд — в личке бота."
+                         + ("\nОбъявления — в теме «Новости», решения судей — в «Судейское решение», наборы в клубы — в «Клубы»." if tp else ""),
+                    kb(group_links()))
+    if BOT_USERNAME and BOT_USERNAME.lower() in gtext.lower():
+        gsend(cid, f"Всё про чемпионат — в личке: https://t.me/{BOT_USERNAME}")
+
+
 def handle(msg):
     chat = msg.get("chat", {})
     frm = msg.get("from")
     if not frm or chat.get("type") != "private":
-        gtext = (msg.get("text") or "").strip()
-        if gtext.split("@")[0].split(" ")[0].lower() == "/top":
-            return send(chat["id"], top_text(), kb([[url_btn("📱 Все таблицы", APP_URL)]]))
-        if BOT_USERNAME and gtext.startswith("/") and BOT_USERNAME.lower() in gtext.lower():
-            send(chat["id"], f"Всё про чемпионат — в личке: https://t.me/{BOT_USERNAME}")
-        return
+        return group_msg(msg, chat, frm)
     uid = frm["id"]
     remember(frm)
     u = user(uid)
@@ -3191,12 +3355,14 @@ def handle(msg):
         return card_menu(uid)
     if aw == "chn_set" and is_owner(uid):
         ch = msg.get("forward_from_chat") or (msg.get("forward_origin") or {}).get("chat")
-        if not ch and text.strip().startswith("@"):
-            ch = api("getChat", {"chat_id": text.strip().split()[0]}).get("result")
-        if isinstance(ch, dict) and ch.get("type") == "channel":
-            return set_channel(uid, ch["id"], ch.get("title"))
-        if ch or text.strip().startswith("@"):
-            return send(uid, "Это не канал или бот его не видит. Перешли пост именно из канала чемпионата.")
+        t_ = text.strip()
+        if not ch and (t_.startswith("@") or "t.me/" in t_):
+            ref = "@" + t_.split("t.me/")[-1].split("/")[0].split("?")[0].lstrip("@") if "t.me/" in t_ else t_.split()[0]
+            ch = api("getChat", {"chat_id": ref}).get("result")
+        if isinstance(ch, dict) and ch.get("type") in ("channel", "group", "supergroup"):
+            return set_channel(uid, ch["id"], ch.get("title"), "channel" if ch["type"] == "channel" else "chat", ch.get("username"))
+        if ch or t_.startswith("@") or "t.me/" in t_:
+            return send(uid, "Бот не видит этот чат или канал. Сначала добавь бота туда, потом пришли адрес ещё раз — или напиши /setchat прямо в чате.")
     if aw == "car_photo" and uid == CAR_ADMIN and car_photo_id(msg):
         u.pop("aw", None)
         S["content"]["car"]["photos"] = [{"k": f"c{next_id('img')}", "f": car_photo_id(msg)}]
@@ -3825,14 +3991,15 @@ def org_cb(cq, uid, p):
         answer(cq)
         if len(p) > 1 and p[1] == "set":
             u["aw"] = "chn_set"
-            return send(uid, "1) Добавь бота в канал администратором с правом публиковать сообщения.\n"
-                             "2) Перешли сюда любой пост из канала — или напиши @адрес канала. Отмена — /cancel.")
+            return send(uid, "Чат: добавь бота в чат (лучше админом — тогда он сможет закреплять регистрацию) и напиши в чате /setchat. "
+                             "Или пришли сюда @адрес чата.\n\n"
+                             "Канал: добавь бота администратором с правом публиковать и перешли сюда любой пост из канала или его @адрес.\n\nОтмена — /cancel.")
         if len(p) > 1 and p[1] == "off":
             S["channel"] = None
-            send(uid, "Канал отключён — бот больше ничего туда не публикует.")
+            send(uid, "Отключено — бот больше ничего туда не публикует.")
         if len(p) > 1 and p[1] == "test":
             ok = post_channel(f"🏁 {TITLE}: бот на связи. Здесь будут регистрация, сетки и итоги этапов.", links())
-            send(uid, "✅ Тестовый пост опубликован." if ok else "Не получилось опубликовать — проверь, что бот админ в канале.")
+            send(uid, "✅ Тестовый пост опубликован." if ok else "Не получилось опубликовать — проверь, что бот есть в чате (или админ в канале).")
         return channel_menu(uid)
     if k == "bk" and is_owner(uid):
         answer(cq, "Отправляю…")
@@ -4030,7 +4197,7 @@ def stage_action(cq, uid, st, act, extra):
             post_channel(f"🏁 Открыта регистрация: {st['title']}" + (f"\n📅 Старт: {fmt_start(st['start'])}" if st.get("start") else
                                                                      (f" · {st['date']}" if st.get("date") else ""))
                          + f"\nТоп-{st['size']}, {'с квалификацией' if st['qual'] else 'без квалификации'}. Соло или в составе клуба.",
-                         links(st["id"]))
+                         links(st["id"]), pin=True)
         answer(cq, "Регистрация открыта")
         return stage_menu(uid, st)
     if act == "close" and s == "reg":
@@ -4635,6 +4802,10 @@ def setup():
         res = api("setWebhook", {"url": url + "/", "allowed_updates": ["message", "callback_query"]})
         print("Вебхук:", "настроен" if res.get("ok") else res)
     api("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in MENU]})
+    api("setMyCommands", {"scope": {"type": "all_group_chats"}, "commands": [
+        {"command": "stages", "description": "Текущий этап и регистрация"}, {"command": "live", "description": "Какие пары едут сейчас"},
+        {"command": "top", "description": "Таблица сезона"}, {"command": "app", "description": "Приложение чемпионата"},
+        {"command": "help", "description": "Что умеет бот"}]})
     if APP_URL:  # кнопка «Чемпионат» слева от поля ввода — открывает приложение
         api("setChatMenuButton", {"menu_button": {"type": "web_app", "text": "Чемпионат", "web_app": {"url": APP_URL}}})
     if not OWNER_IDS:

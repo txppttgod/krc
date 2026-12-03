@@ -1075,6 +1075,7 @@ function renderHome() {
   if ((D.pickers || []).length) h += `<h3>Прогнозисты сезона</h3><div class="card">${D.pickers.slice(0, 5).map((r, i) => pilotLine({ nick: r.name }, i, r.ok + '/' + r.n, '')).join('')}</div>`;
   if (D.clubs.some(c => c.pts)) h += `<h3>Клубный зачёт</h3><div class="card">${D.clubs.slice(0, 5).map((c, i) => pilotLine({ nick: c.name }, i, c.pts, c.members.length + ' пил.', 'c' + c.id)).join('')}</div>`;
   h += link('Открыть бота: стать пилотом, клуб, заезды', 'menu', 'btn ghost');
+  if (D.chat && D.chat.url) h += `<a class="btn ghost" href="#" data-u="${esc(D.chat.url)}" onclick="openUrl(this.dataset.u);return false">💬 ${D.chat.kind === 'channel' ? 'Канал' : 'Чат'} чемпионата · ${esc(D.chat.title)}</a>`;
   document.getElementById('home').innerHTML = h;
   tickTimers();
 }
