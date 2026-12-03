@@ -1298,6 +1298,24 @@ def my_pair(uid):
     return send(uid, txt, kb([[dm_button(opp)], [b("📋 ТЗ парных заездов", f"tz:{st['id']}:b")], [b("⬅️ Меню", "m:home")]]))
 
 
+def stage_people(st):
+    # кому сообщить об отмене: записавшиеся, заявки, сетка и судьи (боты-пилоты не в счёт)
+    return {x for x in list(st["reg"]) + list(st.get("pend", [])) + list(st.get("seeds", [])) + list(st["judges"])
+            if x is not None and not is_bot(x)}
+
+
+def stage_delete(uid, st):
+    if st["state"] in ("reg", "qual", "run"):
+        for x in stage_people(st) - {uid}:
+            send(x, f"❌ Этап «{st['title']}» отменён организатором.")
+    ch = S.get("channel") or {}
+    if st.get("chmid") and ch.get("pin") == st["chmid"]:  # закреп регистрации этого этапа в чате — снимаем
+        api("unpinChatMessage", {"chat_id": ch["id"], "message_id": ch["pin"]})
+        ch.pop("pin", None)
+    S["stages"].pop(st["id"], None)
+    log(uid, f"удалён этап {st['title']}")
+
+
 def days_menu(uid, st):
     sid, days = st["id"], st.get("days") or []
     rows = [[b(f"🗑 Убрать день {i + 2} ({top_name(x['top'])})", f"sa:{sid}:dayrm:{i}")]
@@ -1671,7 +1689,24 @@ def judge_reason(cq, sid, mid, ti, code):
         return answer(cq, "Причину можно указать только к своему голосу.", True)
     t.setdefault("why", {})[str(j)] = code
     edit(j, (cq.get("message") or {}).get("message_id"), f"📝 {m['name']}: причина записана — {REASONS[code]}.")
+    ch = S.get("channel")
+    if t.get("cmid") and ch and t["res"] in ("a", "b", "omt"):  # дописываем причину в уже опубликованный пост
+        edit(ch["id"], t["cmid"], judge_post_text(st, m, t))
     return answer(cq, "Записал")
+
+
+def judge_post_text(st, m, t):
+    # пост в теме «Судейское решение»: результат, голоса и причины (причины дописываются, когда судьи их выбирают)
+    why = t.get("why", {})
+    votes = "\n".join(f"• {nick(int(x))}: {choice_name(m, v)}" + (f" — {REASONS[why[x]]}" if why.get(x) in REASONS else "")
+                      for x, v in t["votes"].items())
+    n = 0  # какой это OMT по счёту в паре
+    for x in m["tries"]:
+        n += x.get("res") == "omt"
+        if x is t:
+            break
+    res = f"🔁 OMT — перезаезд (было OMT: {n})" if t["res"] == "omt" else f"🏁 Побеждает {choice_name(m, t['res'])}"
+    return f"⚖️ {st['title']} · {m['name']}\n{side_name(m, 'a')} vs {side_name(m, 'b')}\n{res}\n{votes}"
 
 
 def choice_name(m, c):
@@ -1717,9 +1752,7 @@ def judge_vote(cq, sid, mid, ti, c):
     t["res"] = res
     votes_txt = "\n".join(f"• {nick(int(x))}: {choice_name(m, v)}" for x, v in t["votes"].items())
     if not st.get("test") and not st.get("duel"):
-        post_channel(f"⚖️ {st['title']} · {m['name']}\n{side_name(m, 'a')} vs {side_name(m, 'b')}\n"
-                     + (f"🔁 OMT — перезаезд (было OMT: {m['omt'] + 1})" if res == "omt" else f"🏁 Побеждает {choice_name(m, res)}")
-                     + f"\n{votes_txt}", kind="judge")
+        t["cmid"] = post_channel(judge_post_text(st, m, t), kind="judge")
     for jj, mmid in t["jm"].items():
         edit(int(jj), mmid, vote_text(st, m, int(ti)) + f"\n\nРешение: {choice_name(m, res)}\n{votes_txt}")
     if res == "omt":
@@ -2754,8 +2787,13 @@ def join_club(uid, cid, by=None):
 
 def org_menu(uid):
     sts = stage_list()
-    rows = [[b(f"{'📝' if st['state'] == 'draft' else '🏁'} {st['title']} · {STATE_RU[st['state']]}", f"sm:{st['id']}")]
+    rows = [[b(f"{'📝' if st['state'] == 'draft' else '🧪' if st.get('test') else '🏁'} {st['title']} · {STATE_RU[st['state']]}", f"sm:{st['id']}")]
             for st in sts[-10:]]
+    if len(sts) > 10:
+        rows.append([b(f"📚 Все этапы ({len(sts)})", "stl:0")])
+    n_test = sum(1 for st in sts if st.get("test"))
+    if n_test:
+        rows.append([b(f"🧹 Удалить тестовые этапы ({n_test})", "tst")])
     rows += [[b("➕ Новый этап", "st:new"), b("👥 Клубы", "oc:list")], [b("📜 Регламент", "ct:rules"), b("ℹ️ О чемпионате", "ct:about")],
              [b("📰 Новости", "nw"), b("🔢 Очки", "pt")], [b("⛔ Отстранения", "bn"), b("⚠️ Предупреждения", "wn")],
              [b("📊 Судьи", "js"), b("⚔️ Дуэли", "du")],
@@ -2799,8 +2837,6 @@ def stage_menu(uid, st):
         rows.append([b(f"📆 Дни этапа ({len(st.get('days') or []) + 1})", f"sa:{sid}:days")])
     if s == "draft":
         rows.append([b("▶️ Открыть регистрацию", f"sa:{sid}:open"), b("🗑 Удалить", f"sa:{sid}:del")])
-    elif s == "reg" or (s == "done" and st.get("test")):
-        rows.append([b("🗑 Удалить этап", f"sa:{sid}:del")])
     if s == "reg":
         rows.append([b(f"👥 Участники ({len(st['reg'])})", f"sa:{sid}:list"),
                      b("🔓 Открыть регистрацию снова", f"sa:{sid}:reopen") if st.get("closed") else
@@ -2827,6 +2863,8 @@ def stage_menu(uid, st):
         rows.append([b("↩️ Отменить решение", f"sa:{sid}:undo")])
     if s in ("run", "done"):
         rows.append([b("⬇️ Итоги таблицей", f"sa:{sid}:csv")])
+    if s != "draft":
+        rows.append([b("🗑 Удалить этап", f"sa:{sid}:del")])
     rows.append([b("⬅️ Назад", "m:org")])
     extra = ("\n\n" + readiness(st)) if s in ("draft", "reg") else ""
     if st.get("days"):
@@ -3823,6 +3861,28 @@ def org_club_card(uid, c):
 def org_cb(cq, uid, p):
     k = p[0]
     u = user(uid)
+    if k == "stl":  # все этапы, по 15 на страницу, новые сверху
+        answer(cq)
+        sts, pg = stage_list()[::-1], int(p[1]) if len(p) > 1 else 0
+        part = sts[pg * 15:(pg + 1) * 15]
+        rows = [[b(f"{'📝' if st['state'] == 'draft' else '🧪' if st.get('test') else '🏁'} {st['title']} · {STATE_RU[st['state']]}", f"sm:{st['id']}")]
+                for st in part]
+        nav = [b("⬅️ Новее", f"stl:{pg - 1}") if pg > 0 else None, b("Старше ➡️", f"stl:{pg + 1}") if len(sts) > (pg + 1) * 15 else None]
+        return send(uid, f"📚 Все этапы: {len(sts)} · страница {pg + 1}. Нажми на этап — там же его можно удалить.",
+                    kb(rows + [nav, [b("⬅️ Назад", "m:org")]]))
+    if k == "tst":  # удалить все тестовые этапы разом
+        answer(cq)
+        tests = [st for st in stage_list() if st.get("test")]
+        if len(p) > 1 and p[1] == "ok":
+            for st in tests:
+                stage_delete(uid, st)
+            send(uid, f"🧹 Удалено тестовых этапов: {len(tests)}.")
+            return org_menu(uid)
+        if not tests:
+            return send(uid, "Тестовых этапов нет.", kb([[b("⬅️ Назад", "m:org")]]))
+        return send(uid, f"🧹 Удалить все тестовые этапы ({len(tests)})?\n" + "\n".join(f"• {st['title']} · {STATE_RU[st['state']]}" for st in tests)
+                    + "\n\nОчков в них нет. Если какой-то идёт, его участникам придёт сообщение об отмене. Вернуть будет нельзя.",
+                    kb([[b("🗑 Да, удалить все", "tst:ok"), b("✖️ Нет", "m:org")]]))
     if k == "tr":
         x, cid = int(p[1]), p[2]
         if p[3] == "ok":
@@ -4169,17 +4229,35 @@ def stage_action(cq, uid, st, act, extra):
             {"edit": st["id"], "start": st.get("start"), "cls": st.get("cls", "proam")}
         answer(cq)
         return send(uid, draft_text(user(uid)["draft"]), draft_kb(user(uid)["draft"]))
-    if act == "del" and (s == "reg" or (s == "done" and st.get("test"))):
+    if act == "del" and s != "draft":
         answer(cq)
-        return send(uid, f"Удалить «{st['title']}» совсем?" + (f" Записавшимся ({len(st['reg'])}) придёт сообщение, что этап отменён." if s == "reg" and st["reg"] else "")
-                    + " Вернуть будет нельзя.", kb([[b("🗑 Да, удалить", f"sa:{st['id']}:delok"), b("✖️ Нет", f"sm:{st['id']}")]]))
-    if act == "delok" and (s == "reg" or (s == "done" and st.get("test"))):
-        if s == "reg":
-            for x in st["reg"]:
-                send(x, f"❌ Этап «{st['title']}» отменён организатором.")
-        S["stages"].pop(st["id"], None)
-        log(uid, f"удалён {st['title']}")
-        answer(cq, "Удалено")
+        real_done = s == "done" and not st.get("test")
+        who = len(stage_people(st) - {uid})
+        old = st.get("season", 1) != cur_season()
+        txt = {"reg": f"Записавшимся ({who}) придёт сообщение, что этап отменён." if who else "Записавшихся пока нет.",
+               "qual": f"Этап идёт: квалификация остановится, участникам и судьям ({who}) придёт сообщение об отмене.",
+               "run": f"Этап идёт: пары остановятся, участникам и судьям ({who}) придёт сообщение об отмене.",
+               "done": "Тестовый этап — очков в нём нет." if st.get("test") else
+               "⚠️ Этап прошлого сезона: архив того сезона не изменится, но этап пропадёт из истории и статистики пилотов." if old else
+               "⚠️ Этап завершён, и в нём есть очки: они пропадут из личного и клубного зачёта, места и история пилотов тоже."}[s]
+        return send(uid, f"🗑 Удалить «{st['title']}» совсем?\n\n{txt}\n\nВернуть будет нельзя.",
+                    kb([[b("⚠️ Да, удалить вместе с очками" if real_done else "🗑 Да, удалить", f"sa:{st['id']}:{'delok2' if real_done else 'delok'}"),
+                         b("✖️ Нет", f"sm:{st['id']}")]]))
+    if act == "delok2" and s == "done" and not st.get("test"):
+        answer(cq)
+        user(uid)["delst"] = [st["id"], int(time.time())]  # второе подтверждение действует 10 минут
+        tot, n = sum(st.get("pts", {}).values()), len(st.get("places", {}))
+        what = (f"из истории {n} пилотов исчезнут их места на «{st['title']}»" if st.get("season", 1) != cur_season() else
+                f"из таблиц сезона исчезнут {tot} очк., которые пилоты получили на «{st['title']}», и места {n} пилотов")
+        return send(uid, f"⚠️ Последнее предупреждение: {what}. Удалить навсегда?",
+                    kb([[b("🗑 Удалить навсегда", f"sa:{st['id']}:delok"), b("✖️ Нет", f"sm:{st['id']}")]]))
+    if act == "delok" and s != "draft":
+        d = user(uid).get("delst") or ["", 0]
+        if s == "done" and not st.get("test") and (d[0] != st["id"] or time.time() - d[1] > 600):
+            return answer(cq, "Сначала подтверди удаление ещё раз.", True)
+        user(uid).pop("delst", None)
+        stage_delete(uid, st)
+        answer(cq, "Этап удалён", True)
         return org_menu(uid)
     if act == "del" and s == "draft":
         S["stages"].pop(st["id"], None)
@@ -4194,7 +4272,7 @@ def stage_action(cq, uid, st, act, extra):
                  + f"\nТоп-{st['size']}, {'с квалификацией' if st['qual'] else 'без квалификации'}.",
                  kb([[b("✋ Участвую", f"rg:{st['id']}")]]))
         if not st.get("test"):
-            post_channel(f"🏁 Открыта регистрация: {st['title']}" + (f"\n📅 Старт: {fmt_start(st['start'])}" if st.get("start") else
+            st["chmid"] = post_channel(f"🏁 Открыта регистрация: {st['title']}" + (f"\n📅 Старт: {fmt_start(st['start'])}" if st.get("start") else
                                                                      (f" · {st['date']}" if st.get("date") else ""))
                          + f"\nТоп-{st['size']}, {'с квалификацией' if st['qual'] else 'без квалификации'}. Соло или в составе клуба.",
                          links(st["id"]), pin=True)

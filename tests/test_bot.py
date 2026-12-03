@@ -1118,8 +1118,22 @@ check("stage deleted, pilots told", st21 not in S()["stages"] and any(q.get("cha
 run_all(st20); tap(2, f"sa:{st20}:daygo"); run_all(st20)
 c = tap(2, f"sm:{st20}"); check("finished test stage can be deleted", S()["stages"][st20]["state"] == "done" and f"sa:{st20}:del" in btns(c))
 tap(2, f"sa:{st20}:del"); tap(2, f"sa:{st20}:delok"); check("finished test stage deleted", st20 not in S()["stages"])
-c = tap(2, f"sm:{st18}"); check("finished real stage cannot be deleted", f"sa:{st18}:del" not in btns(c))
-tap(2, f"sa:{st18}:delok"); check("delete callback ignored for real stage", st18 in S()["stages"])
+c = tap(2, f"sm:{st18}"); check("finished real stage: delete offered", f"sa:{st18}:del" in btns(c))
+c = tap(2, f"sa:{st18}:del")
+check("real stage: first warning about points", "очки" in texts(c) and f"sa:{st18}:delok2" in btns(c) and f"sa:{st18}:delok" not in btns(c))
+c = tap(2, f"sa:{st18}:delok"); check("real stage kept without second confirmation", st18 in S()["stages"] and "подтверди" in texts(c))
+c = tap(2, f"sa:{st18}:delok2")
+check("real stage: last warning", "Последнее предупреждение" in texts(c) and "очк." in texts(c) and f"sa:{st18}:delok" in btns(c)
+      and st18 in S()["stages"])
+bot.load_state(); bot.S["users"]["2"]["delst"][1] -= 3600; bot.save_state()
+tap(2, f"sa:{st18}:delok"); check("stale second confirmation does not delete", st18 in S()["stages"])
+# само удаление — на копии завершённого этапа, чтобы не трогать дальнейшие проверки
+bot.load_state(); pts0 = bot.season_points()
+cp_ = json.loads(json.dumps(bot.S["stages"][st18])); cp_.update(id="0", n=0, title="Копия этапа"); bot.S["stages"]["0"] = cp_; bot.save_state()
+bot.load_state(); pts1 = bot.season_points()
+tap(2, "sa:0:del"); tap(2, "sa:0:delok2"); c = tap(2, "sa:0:delok"); bot.load_state()
+check("real stage deleted after two confirmations, its points gone", "0" not in bot.S["stages"] and pts1 != pts0
+      and bot.season_points() == pts0 and "Этап удалён" in texts(c) and "отменён" not in texts(c))
 # ---------- судья не принимает заезд: не та трасса / конфигурация ----------
 bot.load_state()
 for x in bot.S["stages"].values():
@@ -1604,6 +1618,18 @@ VN[0] += 1; dm(m33["pa"], video={"file_id": f"tv{VN[0]}", "file_unique_id": f"TV
 calls.clear(); tap(11, f"jv:{st33}:{m33['id']}:1:a")
 check("pair decision to «Судейское решение»", any(q.get("message_thread_id") == 6 and "Побеждает" in q.get("text", "") and "•" in q.get("text", "")
                                                 for m, q in calls))
+t33 = bot.mget(S()["stages"][st33], m33["id"])["tries"][1]
+check("judge post remembered", t33.get("cmid"))
+calls.clear(); tap(11, f"jw:{st33}:{m33['id']}:1:angle")
+check("reason added to the judge post", any(m == "editMessageText" and q.get("chat_id") == -100321 and q.get("message_id") == t33["cmid"]
+                                             and "— угол и стиль" in q.get("text", "") and "Побеждает" in q.get("text", "") for m, q in calls))
+s33_ = S()["stages"][st33]; mm33 = bot.mget(s33_, m33["id"])
+tx_ = bot.judge_post_text(s33_, mm33, {"votes": {"11": "a", "12": "a"}, "why": {"11": "line"}, "res": "a"})
+check("reason given before the decision is in the post", "— траектория" in tx_ and tx_.count(" — ") == 1)
+o1_, o2_ = {"votes": {"11": "omt"}, "res": "omt"}, {"votes": {"11": "omt"}, "res": "omt"}
+mm33o = dict(mm33, tries=[o1_, {"votes": {}, "res": "rej"}, o2_])
+check("OMT number in the judge post", "было OMT: 1" in bot.judge_post_text(s33_, mm33o, o1_)
+      and "было OMT: 2" in bot.judge_post_text(s33_, mm33o, o2_))
 m33b = next(m for m in S()["stages"][st33]["matches"] if m["open"] and not m["done"] and not m["bye"])
 calls.clear(); tap(2, f"mr:{st33}:{m33b['id']}:a")
 check("technical win to «Судейское решение»", any(q.get("message_thread_id") == 6 and "Техническая победа" in q.get("text", "") for m, q in calls))
@@ -1622,6 +1648,47 @@ tmsg(1, "/topic judge", thread=6)
 tap(1, "chn:off"); tap(1, "chn:set"); dm(1, "@krc_chat")
 calls.clear(); tap(2, f"mr:{st33}:{next(m for m in S()['stages'][st33]['matches'] if m['open'] and not m['done'] and not m['bye'])['id']}:a")
 check("no topics: decisions not posted to chat", not any(q.get("chat_id") == -100555 and "Техническая победа" in (q.get("text") or "") for m, q in calls))
+# ---------- удаление идущего этапа: участникам и судье — сообщение, закреп регистрации снимается ----------
+bot.load_state()
+for x in bot.S["stages"].values():
+    if x["state"] in ("qual", "run", "reg"):
+        x["state"] = "done" if x["state"] != "reg" else "draft"
+bot.save_state()
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:jn"); tap(2, "sd:ok"); st34 = max(S()["stages"], key=int)
+tap(2, f"sj:{st34}:add"); dm(2, "@user11"); tap(2, f"sa:{st34}:open")
+pin34 = S()["channel"].get("pin")
+check("registration post remembered for unpin", pin34 and S()["stages"][st34].get("chmid") == pin34)
+for u_ in range(101, 109):
+    tap(u_, f"rg:{st34}")
+tap(2, f"sa:{st34}:close"); tap(2, f"sa:{st34}:br")
+c = tap(2, f"sm:{st34}"); check("running stage can be deleted", S()["stages"][st34]["state"] == "run" and f"sa:{st34}:del" in btns(c))
+c = tap(2, f"sa:{st34}:del")
+check("running stage: warning says who is told", "пары остановятся" in texts(c) and "(9)" in texts(c) and f"sa:{st34}:delok" in btns(c))
+c = tap(2, f"sa:{st34}:delok")
+check("running stage deleted: pilots and judge told, pin removed",
+      st34 not in S()["stages"] and all(any(q.get("chat_id") == x and "отменён" in (q.get("text") or "") for m, q in c) for x in [11] + list(range(101, 109)))
+      and any(m == "unpinChatMessage" and q.get("message_id") == pin34 for m, q in c) and not S()["channel"].get("pin"))
+# ---------- все этапы списком и удаление тестовых разом ----------
+while len(S()["stages"]) < 16:
+    tap(2, "st:new"); tap(2, "sd:ok")
+tap(2, "st:new"); tap(2, "sd:test"); tap(2, "sd:ok"); t35 = max(S()["stages"], key=int)
+tap(2, "st:new"); tap(2, "sd:test"); tap(2, "sd:ok"); t36 = max(S()["stages"], key=int)
+tap(2, f"sa:{t36}:open"); tap(101, f"rg:{t36}")
+sts_ = S()["stages"]; n_test = sum(1 for x in sts_.values() if x.get("test")); n_real = len(sts_) - n_test
+c = tap(2, "m:org")
+check("org menu: all stages and bulk test delete", "stl:0" in btns(c) and "tst" in btns(c) and f"Удалить тестовые этапы ({n_test})" in str(c))
+newest = max(sts_.values(), key=lambda x: x["n"])["id"]
+c = tap(2, "stl:0"); sm_ = [x for x in btns(c) if x.startswith("sm:")]
+check("all stages: newest first, 15 per page", sm_[0] == f"sm:{newest}" and len(sm_) == 15 and "stl:1" in btns(c))
+c = tap(2, "stl:1")
+check("all stages: next page", len([x for x in btns(c) if x.startswith("sm:")]) == min(15, len(sts_) - 15) and "stl:0" in btns(c))
+c = tap(2, "tst")
+check("bulk delete lists test stages and asks", "tst:ok" in btns(c) and all(sts_[x]["title"] in texts(c) for x in (t35, t36))
+      and t35 in S()["stages"] and t36 in S()["stages"])
+c = tap(2, "tst:ok"); sts_ = S()["stages"]
+check("test stages deleted, real kept, registered pilot told", not any(x.get("test") for x in sts_.values()) and len(sts_) == n_real
+      and any(q.get("chat_id") == 101 and "отменён" in (q.get("text") or "") for m, q in c))
+c = tap(2, "m:org"); check("no bulk button without test stages", "tst" not in btns(c))
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)
