@@ -1689,6 +1689,54 @@ c = tap(2, "tst:ok"); sts_ = S()["stages"]
 check("test stages deleted, real kept, registered pilot told", not any(x.get("test") for x in sts_.values()) and len(sts_) == n_real
       and any(q.get("chat_id") == 101 and "отменён" in (q.get("text") or "") for m, q in c))
 c = tap(2, "m:org"); check("no bulk button without test stages", "tst" not in btns(c))
+# ---------- трасса этапа: в настройках, во всех сообщениях, в приложении ----------
+bot.load_state()
+for x in bot.S["stages"].values():
+    if x["state"] in ("qual", "run", "reg"):
+        x["state"] = "done" if x["state"] != "reg" else "draft"
+bot.save_state()
+c = tap(2, "st:new"); check("track in new stage draft", "Трасса: —" in texts(c) and "sd:track" in btns(c))
+c = tap(2, "sd:track"); check("track asked", "Трасса этапа" in texts(c) and S()["users"]["2"].get("aw") == "draft_track")
+TR = "Ebisu Minami, конфигурация 2"
+c = dm(2, "  Ebisu   Minami,  конфигурация 2 "); check("track saved in draft, spaces tidied", f"Трасса: {TR}" in texts(c))
+tap(2, "sd:qual")
+c = tap(2, "sd:ok"); st40 = max(S()["stages"], key=int)
+check("stage created with track", S()["stages"][st40]["track"] == TR and f"🛣 Трасса: {TR}" in texts(c) and f"✅ Трасса: {TR}" in texts(c))
+tap(2, f"sj:{st40}:add"); dm(2, "@user11")
+c = tap(2, f"sa:{st40}:open")
+check("registration DM and chat post show track", any(q.get("chat_id") == 101 and f"🛣 Трасса: {TR}" in (q.get("text") or "") for m, q in c)
+      and any(q.get("chat_id") == -100555 and f"🛣 Трасса: {TR}" in (q.get("text") or "") for m, q in c))
+c = tap(101, f"rg:{st40}"); check("registration answer names the track", f"({TR})" in texts(c))
+for u_ in range(102, 109):
+    tap(u_, f"rg:{st40}")
+tap(2, f"sa:{st40}:edit"); tap(2, "sd:track"); dm(2, "Red Ring")
+c = tap(2, "sd:ok"); s40 = S()["stages"][st40]
+check("track change: pilots and judge told, chat post edited, news post", s40["track"] == "Red Ring"
+      and all(any(q.get("chat_id") == x and f"трасса изменена — {TR} → Red Ring" in (q.get("text") or "") for m, q in c) for x in (101, 108, 11))
+      and any(m == "editMessageText" and q.get("chat_id") == -100555 and q.get("message_id") == s40["chmid"] and "🛣 Трасса: Red Ring" in q.get("text", "")
+              for m, q in c)
+      and any(m == "sendMessage" and q.get("chat_id") == -100555 and "трасса изменена" in q.get("text", "") for m, q in c))
+tap(2, f"sa:{st40}:close"); c = tap(2, f"sa:{st40}:br")
+check("pair notice shows track", any("Твоя пара" in (q.get("text") or "") and "🛣 Трасса: Red Ring" in (q.get("text") or "") for m, q in c)
+      and any("(Red Ring)" in (q.get("text") or "") for m, q in c))
+c = tap(2, f"sm:{st40}"); check("running stage: track in card and its button", f"sa:{st40}:track" in btns(c) and "🛣 Трасса: Red Ring" in texts(c))
+m40 = next(m for m in S()["stages"][st40]["matches"] if m["open"] and not m["done"] and not m["bye"])
+VN[0] += 1; dm(m40["pa"], video={"file_id": f"tv{VN[0]}", "file_unique_id": f"TV{VN[0]}"}); tap(m40["pa"], "up:lead:a")
+VN[0] += 1; dm(m40["pa"], video={"file_id": f"tv{VN[0]}", "file_unique_id": f"TV{VN[0]}"}); c = tap(m40["pa"], "up:send")
+check("judge sees the track", any(q.get("chat_id") == 11 and "🛣 Трасса: Red Ring" in (q.get("text") or "") and "Кто выиграл" in (q.get("text") or "")
+                                  for m, q in c))
+c = tap(11, f"jv:{st40}:{m40['id']}:0:a")
+check("result names the track", any(q.get("chat_id") == m40["pa"] and "(Red Ring)" in (q.get("text") or "") for m, q in c))
+c = tap(2, f"sa:{st40}:track"); check("track asked for running stage", "Сейчас: Red Ring" in texts(c))
+c = dm(2, "-")
+check("track removed mid-stage, pilots told", not S()["stages"][st40]["track"]
+      and any(q.get("chat_id") == 102 and "трасса пока не указана" in (q.get("text") or "") for m, q in c))
+tap(2, f"sa:{st40}:track"); dm(2, "Red Ring")
+bot.load_state()
+check("app data has track", [x for x in bot.public_data()["stages"] if x["id"] == st40][0]["track"] == "Red Ring")
+bot.S["stages"][st40]["track"] = "Очень длинное название трассы с конфигурацией номер два и ещё немного"
+img_ = bot.bracket_jpg(bot.S["stages"][st40]); check("bracket image with long track", isinstance(img_, (bytes, bytearray)) and len(img_) > 1000)
+tap(2, "st:new"); c = tap(2, "sd:ok"); check("readiness reminds about missing track", "❌ Трасса не указана" in texts(c))
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)

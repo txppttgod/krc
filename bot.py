@@ -856,7 +856,7 @@ def build_bracket(st, seeds):
     big = [x for x in st.get("days") or [] if x["top"] >= size]
     if big:  # пилотов меньше, чем планировали: такие дни сливаются с первым
         st["days"] = [x for x in st["days"] if x["top"] < size]
-        orgs_dm(f"📆 {st['title']}: сетка вышла на {size} — " + ", ".join(f"день с раунда {top_name(x['top'])}" for x in big)
+        orgs_dm(f"📆 {sname(st)}: сетка вышла на {size} — " + ", ".join(f"день с раунда {top_name(x['top'])}" for x in big)
                 + " совпал с началом сетки и объединён с первым днём." + (("\n\n" + days_text(st)) if st["days"] else ""))
     W = lambda m: {"m": m["id"], "t": "w"}
     L = lambda m: {"m": m["id"], "t": "l"}
@@ -943,8 +943,8 @@ def open_day(st, who=None):
     x = days[n]
     log(who, f"{st['title']}: открыт день {n + 2}")
     if not st.get("test"):
-        post_channel(f"📆 {st['title']} · день {n + 2}: стартует {top_name(x['top'])}!", links(st["id"]))
-    orgs_dm(f"📆 {st['title']}: открыт день {n + 2} ({top_name(x['top'])}). Пары уже у пилотов.")
+        post_channel(f"📆 {sname(st)} · день {n + 2}: стартует {top_name(x['top'])}!", links(st["id"]))
+    orgs_dm(f"📆 {sname(st)}: открыт день {n + 2} ({top_name(x['top'])}). Пары уже у пилотов.")
     advance(st)
     return True
 
@@ -1021,8 +1021,11 @@ def bracket_jpg(st):
         for k in range(2):
             d.rectangle([i, k * 8, i + 7, k * 8 + 7] if (i // 16 + k) % 2 == 0 else [i + 8, k * 8, i + 15, k * 8 + 7], fill=(230, 230, 234))
     d.text((PAD, 40), f"{TITLE.upper()}", font=f_s, fill=acc)
-    d.text((PAD, 62), st["title"], font=f_t, fill=txt)
     done = sum(1 for m in st["matches"] if m["done"] and not m["bye"])
+    ttl, room = sname(st), W - 2 * PAD - d.textlength(f"решено пар {done}", font=f_s) - 24
+    while d.textlength(ttl, font=f_t) > room and len(ttl) > 2:
+        ttl = ttl[:-2] + "…"
+    d.text((PAD, 62), ttl, font=f_t, fill=txt)
     real = sum(1 for m in st["matches"] if not m["bye"] and (m["done"] or m["open"] or not m["bye"]))
     d.text((W - PAD, 76), f"решено пар {done}", font=f_s, fill=mut, anchor="ra")
 
@@ -1095,7 +1098,7 @@ def round_posts(st):
             continue
         rp.append(t)
         nxt = max((x for x in tiers if x < t), default=2)
-        cap = f"🏎 {st['title']}: {top_name(t)} решён. Дальше — {top_name(nxt)}."
+        cap = f"🏎 {sname(st)}: {top_name(t)} решён. Дальше — {top_name(nxt)}."
         try:
             img = bracket_jpg(st)
         except Exception as e:
@@ -1137,7 +1140,7 @@ def finish_stage(st):
     st["pts"] = {u: 0 if u in st.get("dsq", {}) or st.get("test") else place_points(p) for u, p in st["places"].items()}
     top = sorted(st["places"].items(), key=lambda x: x[1])[:3]
     medals = ["🥇", "🥈", "🥉"]
-    head = f"🏁 {st['title']} завершён!\n\n" + "\n".join(f"{medals[i]} {nick(int(u))}" for i, (u, _) in enumerate(top))
+    head = f"🏁 {sname(st)} завершён!\n\n" + "\n".join(f"{medals[i]} {nick(int(u))}" for i, (u, _) in enumerate(top))
     for u, place in st["places"].items():
         send(int(u), head + f"\n\nТвоё место: {place}, очки в сезон: +{st['pts'][u]}")
     orgs_dm(head + ("\n\n🧪 Тестовый этап — очки не начислялись." if st.get("test") else "\n\nОчки начислены, таблицы в приложении обновлены.")
@@ -1148,7 +1151,7 @@ def finish_stage(st):
             check_ach(int(u))
     if not st.get("test"):
         rows = sorted(st["places"].items(), key=lambda x: x[1])[:8]
-        post_channel(f"🏁 Итоги · {st['title']}\n\n" + "\n".join(
+        post_channel(f"🏁 Итоги · {sname(st)}\n\n" + "\n".join(
             f"{medals[i] if i < 3 else str(p) + '.'} {nick(int(u))} — +{st['pts'][u]}" for i, (u, p) in enumerate(rows))
             + "\n\nТаблицы сезона обновлены.", links())
 
@@ -1164,7 +1167,7 @@ def new_stage(d):
           "qual": d["qual"], "jn": d["jn"], "judges": [], "state": "draft", "reg": [], "qruns": {}, "seeds": [],
           "matches": [], "tz": {}, "places": {}, "pts": {}, "created": int(time.time()), "dl": d.get("dl", 0),
           "pw": d.get("pw", 0), "season": cur_season(), "test": d.get("test", False), "appr": d.get("appr", False),
-          "pend": [], "dsq": {}, "sched": "", "fans": {}, "start": d.get("start"), "cls": d.get("cls", "proam")}
+          "pend": [], "dsq": {}, "sched": "", "fans": {}, "start": d.get("start"), "cls": d.get("cls", "proam"), "track": d.get("track") or ""}
     S["stages"][sid] = st
     return st
 
@@ -1223,6 +1226,49 @@ STATE_RU = {"draft": "черновик", "reg": "регистрация", "qual"
             "done": "завершён"}
 
 
+def sname(st):
+    # этап с трассой — так этап называется в сообщениях бота: «Этап 3 (Ebisu Minami)»
+    return f"{st['title']} ({st['track']})" if st.get("track") else st["title"]
+
+
+def trk_line(st):
+    return f"\n🛣 Трасса: {st['track']}" if st.get("track") else ""
+
+
+def track_text(text):
+    t = " ".join(text.split())[:60]
+    return "" if t in ("-", "—", "–") else t
+
+
+TRACK_ASK = ("🛣 Трасса этапа — как в игре, можно с конфигурацией (например: Ebisu Minami, конфигурация 2). "
+             "Убрать трассу — «-». Отмена — /cancel.")
+
+
+def reg_post_text(st):
+    # пост об открытой регистрации в чате (бот поправит его, если поменяются трасса или дата)
+    return (f"🏁 Открыта регистрация: {st['title']}" + (f" · {st['date']}" if st.get("date") and not st.get("start") else "")
+            + trk_line(st) + (f"\n📅 Старт: {fmt_start(st['start'])}" if st.get("start") else "")
+            + f"\nТоп-{st['size']}, {'с квалификацией' if st['qual'] else 'без квалификации'}. Соло или в составе клуба.")
+
+
+def track_changed(uid, st, old):
+    # трасса объявленного этапа поменялась: пишем участникам и судьям, правим пост регистрации, коротко — в чат
+    new = st.get("track", "")
+    log(uid, f"{st['title']}: трасса — {new or 'не указана'}")
+    if st["state"] not in ("reg", "qual", "run"):
+        return
+    txt = (f"🛣 {st['title']}: трасса изменена — {old} → {new}." if old and new else
+           f"🛣 {st['title']}: трасса этапа — {new}." if new else f"🛣 {st['title']}: трасса пока не указана — организатор уточнит.")
+    for x in stage_people(st) - {uid}:
+        send(x, txt)
+    if st.get("test"):
+        return
+    ch = S.get("channel")
+    if ch and st.get("chmid"):
+        edit(ch["id"], st["chmid"], reg_post_text(st), kb(links(st["id"])))
+    post_channel(txt, links(st["id"]) if st["state"] == "reg" else links())
+
+
 def stage_desc(st):
     fmt = f"Топ-{st['size']} · {'с лузер-сеткой' if st['de'] else 'на вылет'} · " \
           f"{'с квалификацией' if st['qual'] else 'без квалификации'} · судей: {st['jn']}\n" \
@@ -1231,7 +1277,7 @@ def stage_desc(st):
     if st["qual"]:
         fmt += f"\nКвалификация: класс {cls_text(cls_of(st))}"
     return (f"{'🧪' if st.get('test') else '🏁'} {st['title']}" + (" (тест, без очков)" if st.get("test") else "")
-            + (f" · {st['date']}" if st.get("date") else "") + f"\n{fmt}\nСтатус: {STATE_RU[st['state']]}" + (" (закрыта)" if st["state"] == "reg" and st.get("closed") else "")
+            + (f" · {st['date']}" if st.get("date") else "") + trk_line(st) + f"\n{fmt}\nСтатус: {STATE_RU[st['state']]}" + (" (закрыта)" if st["state"] == "reg" and st.get("closed") else "")
             + f"\nЗаписано: {len(st['reg'])}" + (f"\nСудьи: {', '.join(nick(j) for j in st['judges'])}" if st["judges"] else
                                                    "\nСудьи: не назначены"))
 
@@ -1278,19 +1324,19 @@ def my_pair(uid):
     if not st:
         st_reg = next((x for x in stage_list(["reg"]) if uid in x["reg"]), None)
         if st_reg:
-            return send(uid, f"✅ Ты записан на {st_reg['title']}. Сетки пока нет — бот напишет, когда твоя пара откроется.",
+            return send(uid, f"✅ Ты записан на {sname(st_reg)}. Сетки пока нет — бот напишет, когда твоя пара откроется.",
                         kb([[b("⬅️ Меню", "m:home")]]))
         return send(uid, "Сейчас у тебя нет открытой пары.", kb([[b("🏁 Этапы", "m:stages")], [b("⬅️ Меню", "m:home")]]))
     if not m:
         run = st["qruns"].get(str(uid))
-        txt = (f"⏱ {st['title']} · квалификация\n\n" +
+        txt = (f"⏱ {st['title']} · квалификация{trk_line(st)}\n\n" +
                ({"wait": f"Сдано: {run['score']:g} очков — у судей.", "ok": f"✅ Засчитано: {run['score']:g} очков.",
                  "no": "❌ Не засчитано — можно сдать заново."}[run["st"]] if run else
                 "Ты ещё не сдал квалификацию: пришли боту видео соло-заезда по ТЗ, потом напиши счёт."))
         return send(uid, txt, kb([[b("📋 ТЗ квалификации", f"tz:{st['id']}:q")], [b("⬅️ Меню", "m:home")]]))
     opp = m["pb"] if m["pa"] == uid else m["pa"]
     _, status = pair_status(st, m)
-    txt = (f"⚔️ {st['title']} · {m['name']}\nТвоя пара: {nick(uid)} vs {nick(opp)}"
+    txt = (f"⚔️ {st['title']} · {m['name']}{trk_line(st)}\nТвоя пара: {nick(uid)} vs {nick(opp)}"
            + (f" · OMT {m['omt']}" if m["omt"] else "") + f"\nСвязь с соперником: {contact(opp)}\n\nСтатус: {status}\n\n"
            + ("Решение за судьями — бот напишет результат." if try_open(m) else
               "Как сдать: пришли боту 2 видео — в одном ведёт один пилот, в другом второй. "
@@ -1307,7 +1353,7 @@ def stage_people(st):
 def stage_delete(uid, st):
     if st["state"] in ("reg", "qual", "run"):
         for x in stage_people(st) - {uid}:
-            send(x, f"❌ Этап «{st['title']}» отменён организатором.")
+            send(x, f"❌ Этап «{sname(st)}» отменён организатором.")
     ch = S.get("channel") or {}
     if st.get("chmid") and ch.get("pin") == st["chmid"]:  # закреп регистрации этого этапа в чате — снимаем
         api("unpinChatMessage", {"chat_id": ch["id"], "message_id": ch["pin"]})
@@ -1335,6 +1381,7 @@ def readiness(st):
     js = len(st["judges"])
     rows = [("✅" if js >= st["jn"] else "❌") + f" Судьи: {js} из {st['jn']}",
             ("✅" if st["tz"].get("b") else "❌") + " ТЗ парных заездов"]
+    rows.insert(0, f"✅ Трасса: {st['track']}" if st.get("track") else "❌ Трасса не указана (⚙️ Настройки → 🛣 Трасса)")
     if st["qual"]:
         rows.append(("✅" if st["tz"].get("q") else "❌") + " ТЗ квалификации")
     n = len(st["reg"])
@@ -1364,7 +1411,7 @@ def live_panel(uid, st):
         lines.append(f"• {m['name']}: {nick(m['pa'])} vs {nick(m['pb'])}\n  {status}")
         rows.append([b(f"🔔 {m['name']}", f"nd:{st['id']}:{m['id']}"),
                      b("🛠 Итог вручную", f"sa:{st['id']}:man")])
-    head = f"📡 {st['title']} · сейчас\nРешено пар: {done} из {total}\n\n"
+    head = f"📡 {sname(st)} · сейчас\nРешено пар: {done} из {total}\n\n"
     txt = head + ("\n".join(lines) if lines else "Открытых пар нет.") + \
         ("\n\n🔔 — напомнить: пилотам, если ждём видео; судьям, если пара у них (пришлю им её ещё раз)." if lines else "")
     send(uid, txt[:4000], kb(rows[:20] + [[b("🔄 Обновить", f"sa:{st['id']}:live"), b("⬅️ К этапу", f"sm:{st['id']}")]]))
@@ -1376,11 +1423,11 @@ def nudge(uid, st, m):
         t = try_open(m)
         miss = [j for j in eligible(st, m) if str(j) not in t["votes"]]
         for j in miss:
-            send(j, f"🔔 Организатор просит решить пару {m['name']} ({st['title']}).")
+            send(j, f"🔔 {sname(st)} · {m['name']}: организатор просит решить пару.")
             send_pair(st, m, t, j)
         return f"Напомнил судьям: {len(miss)}"
     for x in (m["pa"], m["pb"]):
-        send(x, f"🔔 Организатор напоминает: {st['title']} · {m['name']} — ждём ваши 2 видео.",
+        send(x, f"🔔 Организатор напоминает: {sname(st)} · {m['name']} — ждём ваши 2 видео.",
              kb([[b("⚔️ Моя пара", "m:pair")]]))
     return "Напомнил обоим пилотам"
 
@@ -1389,9 +1436,9 @@ def send_tz(uid, st, kind):
     tz = st["tz"].get(kind)
     what = "квалификации" if kind == "q" else "парных заездов"
     if not tz:
-        send(uid, f"ТЗ {what} для «{st['title']}» пока нет.")
+        send(uid, f"ТЗ {what} для «{sname(st)}» пока нет.")
         return
-    head = f"📋 ТЗ {what} · {st['title']}\n\n"
+    head = f"📋 ТЗ {what} · {st['title']}{trk_line(st)}\n\n"
     if tz.get("video"):
         api("sendVideo", {"chat_id": uid, "video": tz["video"], "caption": (head + tz.get("text", ""))[:1024]})
         if len(head + tz.get("text", "")) > 1024:
@@ -1402,9 +1449,9 @@ def send_tz(uid, st, kind):
 
 def notify_open(st, m):
     if m["id"] == st.get("final") and not st.get("test") and not st.get("duel"):
-        post_channel(f"🔥 Финал · {st['title']}: {nick(m['pa'])} vs {nick(m['pb'])}", links())
+        post_channel(f"🔥 Финал · {sname(st)}: {nick(m['pa'])} vs {nick(m['pb'])}", links())
     for me, opp in ((m["pa"], m["pb"]), (m["pb"], m["pa"])):
-        send(me, f"⚔️ {st['title']} · {m['name']}\nТвоя пара: {nick(me)} vs {nick(opp)}\nСвязь с соперником: {contact(opp)}\n\n"
+        send(me, f"⚔️ {st['title']} · {m['name']}{trk_line(st)}\nТвоя пара: {nick(me)} vs {nick(opp)}\nСвязь с соперником: {contact(opp)}\n\n"
                  "Катайте по ТЗ и пришлите боту 2 видео: одно, где ведёт один пилот, и второе, где ведёт другой. "
                  "Сдать может любой из вас — второй раз сдавать не нужно."
                  + (f"\n\n⏳ На заезд {st['dl']} мин." if st.get("dl") else ""),
@@ -1417,7 +1464,7 @@ def qual_submit(uid, st, file_id, score):
     st["qruns"][str(uid)] = run
     judges = [j for j in st["judges"] if j != uid]
     if not judges:
-        orgs_dm(f"⚠️ {st['title']}: {nick(uid)} сдал квалификацию, а судей нет. Назначь судей в меню этапа.")
+        orgs_dm(f"⚠️ {sname(st)}: {nick(uid)} сдал квалификацию, а судей нет. Назначь судей в меню этапа.")
     for j in judges:
         send_qual(st, uid, run, j)
     send(uid, f"✅ Квалификация отправлена судьям: {score:g} очков. Бот напишет, когда её проверят.")
@@ -1431,7 +1478,7 @@ def qual_close_msgs(st, uid, text):
 
 def qual_post(st, text):
     if not st.get("test"):
-        post_channel(f"⏱ {st['title']} · квалификация\n{text}", kind="judge")
+        post_channel(f"⏱ {sname(st)} · квалификация\n{text}", kind="judge")
 
 
 def qual_judge(cq, sid, uid, act):
@@ -1557,7 +1604,7 @@ def to_judges(st, m, t):
     ti = len(m["tries"]) - 1
     js = eligible(st, m)
     if not js:
-        orgs_dm(f"⚠️ {st['title']} · {m['name']}: заезд сдан, а судей нет (или они сами в этой паре). "
+        orgs_dm(f"⚠️ {sname(st)} · {m['name']}: заезд сдан, а судей нет (или они сами в этой паре). "
                 "Назначь судей или поставь результат вручную.")
     for j in js:
         send_pair(st, m, t, j)
@@ -1575,7 +1622,7 @@ def send_pair(st, m, t, j):
 
 def send_qual(st, uid, run, j):
     api("sendVideo", {"chat_id": j, "video": run["f"],
-                      "caption": f"⏱ Квалификация · {st['title']}\nПилот: {nick(uid)}\nЗаявлено очков: {run['score']:g}"})
+                      "caption": f"⏱ Квалификация · {st['title']}{trk_line(st)}\nПилот: {nick(uid)}\nЗаявлено очков: {run['score']:g}"})
     run["jm"][str(j)] = send(j, f"Квалификация {nick(uid)}: {run['score']:g} очков. Проверь видео по ТЗ.",
                              kb([[b("✅ Засчитать", f"jq:{st['id']}:{uid}:ok"), b("✏️ Исправить счёт", f"jq:{st['id']}:{uid}:fix")],
                                  [b("📐 По критериям", f"jq:{st['id']}:{uid}:crit"), b("❌ Не по ТЗ", f"jq:{st['id']}:{uid}:no")]]))
@@ -1665,7 +1712,7 @@ def judge_resend(j, sid=None, quiet=False):
 
 def vote_text(st, m, ti):
     return (f"⚖️ {st['title']} · {m['name']}\n{side_name(m, 'a')} vs {side_name(m, 'b')}"
-            + (f" · попытка {ti + 1} (было OMT: {m['omt']})" if m["omt"] else "") + "\n\nКто выиграл пару?")
+            + (f" · попытка {ti + 1} (было OMT: {m['omt']})" if m["omt"] else "") + trk_line(st) + "\n\nКто выиграл пару?")
 
 
 def vote_kb(st, m, ti):
@@ -1706,7 +1753,7 @@ def judge_post_text(st, m, t):
         if x is t:
             break
     res = f"🔁 OMT — перезаезд (было OMT: {n})" if t["res"] == "omt" else f"🏁 Побеждает {choice_name(m, t['res'])}"
-    return f"⚖️ {st['title']} · {m['name']}\n{side_name(m, 'a')} vs {side_name(m, 'b')}\n{res}\n{votes}"
+    return f"⚖️ {sname(st)} · {m['name']}\n{side_name(m, 'a')} vs {side_name(m, 'b')}\n{res}\n{votes}"
 
 
 def choice_name(m, c):
@@ -1765,7 +1812,7 @@ def judge_vote(cq, sid, mid, ti, c):
     m.update(done=True, w=win, l=lose, dec_t=int(time.time()))
     for p in (win, lose):
         pw = st.get("pw") if p == lose else 0
-        send(p, f"{'🏆 Победа' if p == win else '❌ Поражение'} · {st['title']} · {m['name']}\n"
+        send(p, f"{'🏆 Победа' if p == win else '❌ Поражение'} · {sname(st)} · {m['name']}\n"
                 f"{nick(win)} побеждает {nick(lose)}\n{votes_txt}"
              + (f"\n\nНе согласен? Протест можно подать в течение {pw} мин." if pw else ""),
              kb([[b("📣 Подать протест", f"pr:{st['id']}:{m['id']}")]]) if pw else None)
@@ -1815,11 +1862,11 @@ def reject_try(st, m, t, j, why):
              + f"\n\n🚫 Заезд не принят ({nick(j)}): {why}. Ждём новые видео.")
     restart_deadline(m)
     if not st.get("test") and not st.get("duel"):
-        post_channel(f"🚫 {st['title']} · {m['name']}\n{side_name(m, 'a')} vs {side_name(m, 'b')}\nЗаезд не принят ({nick(j)}): {why}. "
+        post_channel(f"🚫 {sname(st)} · {m['name']}\n{side_name(m, 'a')} vs {side_name(m, 'b')}\nЗаезд не принят ({nick(j)}): {why}. "
                      "Пилоты перекатывают, OMT не тратится.", kind="judge")
     has_tz = bool(st.get("tz", {}).get("b"))
     for x in (m["pa"], m["pb"]):
-        send(x, f"🚫 {st['title']} · {m['name']}: судья не принял заезд — {why}.\n\n"
+        send(x, f"🚫 {sname(st)} · {m['name']}: судья не принял заезд — {why}.\n\n"
                 "Перекатайте по ТЗ и пришлите 2 новых видео. Это не OMT — попытки не сгорают.",
              kb([[b("📋 ТЗ парных заездов", f"tz:{st['id']}:b")]]) if has_tz else None)
     log(j, f"{st['title']} · {m['name']}: заезд не принят — {why}")
@@ -1863,11 +1910,11 @@ def deadlines(now):
                 changed = True
                 left = max(1, int((m["open"] + limit - now) // 60))
                 for x in (m["pa"], m["pb"]):
-                    send(x, f"⏳ {st['title']} · {m['name']}: на заезд осталось ~{left} мин. Пришлите 2 видео боту.")
+                    send(x, f"⏳ {sname(st)} · {m['name']}: на заезд осталось ~{left} мин. Пришлите 2 видео боту.")
             if not m.get("dlw") and now - m["open"] > limit:
                 m["dlw"] = 1
                 changed = True
-                orgs_dm(f"⌛ {st['title']} · {m['name']}: {nick(m['pa'])} vs {nick(m['pb'])} — время на заезд вышло, видео нет.",
+                orgs_dm(f"⌛ {sname(st)} · {m['name']}: {nick(m['pa'])} vs {nick(m['pb'])} — время на заезд вышло, видео нет.",
                         kb([[b(f"Тех. победа {nick(m['pa'])}", f"mr:{st['id']}:{m['id']}:a"),
                              b(f"Тех. победа {nick(m['pb'])}", f"mr:{st['id']}:{m['id']}:b")],
                             [b("➕ Продлить на 30 мин", f"mx:{st['id']}:{m['id']}")]]))
@@ -1898,9 +1945,9 @@ def protest_submit(uid, st, m, why):
     pr = m["protest"] = {"by": uid, "why": why[:500], "t": int(time.time()), "votes": {}, "res": None, "jm": {}}
     js = eligible(st, m)
     if not js:
-        orgs_dm(f"📣 Протест {nick(uid)} · {st['title']} · {m['name']}: «{pr['why']}». Судей нет — реши вручную.")
+        orgs_dm(f"📣 Протест {nick(uid)} · {sname(st)} · {m['name']}: «{pr['why']}». Судей нет — реши вручную.")
     for j in js:
-        pr["jm"][str(j)] = send(j, f"📣 Протест · {st['title']} · {m['name']}\n{nick(uid)}: «{pr['why']}»\n"
+        pr["jm"][str(j)] = send(j, f"📣 Протест · {sname(st)} · {m['name']}\n{nick(uid)}: «{pr['why']}»\n"
                                    f"Решение было: победил {nick(m['w'])}. Видео: /start w_{st['id']}_{m['id']}",
                                 kb([[b("✅ Оставить решение", f"pv:{st['id']}:{m['id']}:keep"),
                                      b("🔁 OMT — перезаезд", f"pv:{st['id']}:{m['id']}:omt")]]))
@@ -1929,7 +1976,7 @@ def protest_vote(cq, sid, mid, c):
     pr["res"] = res
     txt = "\n".join(f"• {nick(int(x))}: {'OMT' if v == 'omt' else 'оставить'}" for x, v in pr["votes"].items())
     if not st.get("test"):
-        post_channel(f"📣 {st['title']} · {m['name']}\nПротест {nick(pr.get('by')) if pr.get('by') else ''} "
+        post_channel(f"📣 {sname(st)} · {m['name']}\nПротест {nick(pr.get('by')) if pr.get('by') else ''} "
                      + ("принят — перезаезд" if res == "omt" else "отклонён — решение остаётся") + f"\n{txt}", kind="judge")
     for jj, mmid in pr["jm"].items():
         edit(int(jj), mmid, f"📣 Протест · {m['name']}: {'принят — OMT' if res == 'omt' else 'отклонён'}\n{txt}")
@@ -1938,7 +1985,7 @@ def protest_vote(cq, sid, mid, c):
             send(x, f"📣 Протест по паре {m['name']} отклонён — решение остаётся.\n{txt}")
         return
     if reset_result(st, m) != "ok":
-        orgs_dm(f"📣 Протест по {st['title']} · {m['name']} принят (OMT), но следующая пара уже ехала — реши вручную.")
+        orgs_dm(f"📣 Протест по {sname(st)} · {m['name']} принят (OMT), но следующая пара уже ехала — реши вручную.")
         return
     m["omt"] += 1
     m.setdefault("protests", []).append(m.pop("protest"))  # после перезаезда можно будет подать новый протест
@@ -2074,13 +2121,13 @@ def notify_next(st):
         m = queue[1]
         m["nx"] = 1
         for x in (m["pa"], m["pb"]):
-            send(x, f"🔜 {st['title']}: ваша пара следующая — {m['name']}, {nick(m['pa'])} vs {nick(m['pb'])}. Готовьтесь!")
+            send(x, f"🔜 {sname(st)}: ваша пара следующая — {m['name']}, {nick(m['pa'])} vs {nick(m['pb'])}. Готовьтесь!")
 
 
 def disqualify(st, uid, why, who=None):
     st.setdefault("dsq", {})[str(uid)] = why[:200]
     log(who, f"{st['title']}: дисквалифицирован {nick(uid)} — {why}")
-    send(uid, f"⛔ Ты дисквалифицирован с этапа {st['title']}. Причина: {why}")
+    send(uid, f"⛔ Ты дисквалифицирован с этапа {sname(st)}. Причина: {why}")
     if uid in st.get("pend", []):
         st["pend"].remove(uid)
     if st["state"] in ("reg", "qual"):
@@ -2119,7 +2166,7 @@ def stage_csv(st):
     import io
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
-    w.writerow([st["title"] + (" (тест)" if st.get("test") else ""), st.get("date", "")])
+    w.writerow([st["title"] + (" (тест)" if st.get("test") else ""), st.get("date", ""), st.get("track", "")])
     w.writerow([])
     w.writerow(["Место", "Пилот", "Номер", "Клуб", "Очки", "Отметка"])
     for u, place in sorted(st.get("places", {}).items(), key=lambda x: x[1]):
@@ -2164,7 +2211,7 @@ def card_prepare(req):
         st = S["stages"].get(str(req.get("sid")))
         if not st or st["state"] != "done":
             return None, "Этап ещё не завершён"
-        cap = f"🏁 Итоги · {st['title']}\n{TITLE}"
+        cap = f"🏁 Итоги · {sname(st)}\n{TITLE}"
     cap += f"\n@{BOT_USERNAME}" if BOT_USERNAME else ""
     raw = str(req.get("img") or "")
     if raw.startswith("data:"):
@@ -2244,7 +2291,7 @@ def set_result(st, m, side, who=None):
     m.update(done=True, w=win, l=lose, manual=True, dec_t=int(time.time()))
     log(who, f"{st['title']} · {m['name']}: вручную {nick(win)} > {nick(lose)}")
     if not st.get("test"):
-        post_channel(f"🛠 {st['title']} · {m['name']}\n{nick(win)} vs {nick(lose)}\nТехническая победа {nick(win)} — решение организатора.",
+        post_channel(f"🛠 {sname(st)} · {m['name']}\n{nick(win)} vs {nick(lose)}\nТехническая победа {nick(win)} — решение организатора.",
                      kind="judge")
     for p in (win, lose):
         send(p, f"⚖️ Организатор поставил результат · {m['name']}: побеждает {nick(win)}.")
@@ -2323,14 +2370,14 @@ def annul_result(st, m, mode, who=None):
         for pl in (x["pa"], x["pb"]):
             if pl is not None and pl not in told and x["open"]:
                 told.add(pl)
-                send(pl, f"⚠️ {st['title']} · {x['name']}: пара отменена — организатор изменил результат предыдущей пары. "
+                send(pl, f"⚠️ {sname(st)} · {x['name']}: пара отменена — организатор изменил результат предыдущей пары. "
                          "Если ты по-прежнему в сетке, новая пара придёт отдельным сообщением.")
     if cascade or (m["done"] and new_w != old_w):
         for d in dependents(st, m["id"]):
             void_match(mget(st, d))
     if t_open:  # у судей висел заезд — гасим кнопки голосования у всех судей
         for jj, mmid in t_open["jm"].items():
-            edit(int(jj), mmid, f"↩️ {st['title']} · {m['name']}: этот заезд отменён организатором, голосовать не нужно.")
+            edit(int(jj), mmid, f"↩️ {sname(st)} · {m['name']}: этот заезд отменён организатором, голосовать не нужно.")
     for t in m["tries"]:
         if t["res"] in (None, "a", "b"):
             t["res"] = "annul"
@@ -2342,19 +2389,19 @@ def annul_result(st, m, mode, who=None):
         m.update(done=False, w=None, l=None, manual=False, dec_t=None)
         restart_deadline(m)
         for pl in (m["pa"], m["pb"]):
-            send(pl, f"⚖️ {st['title']} · {m['name']}: организатор отменил решение судей — перезаезд. "
+            send(pl, f"⚖️ {sname(st)} · {m['name']}: организатор отменил решение судей — перезаезд. "
                      "Катайте снова и пришлите 2 новых видео.")
         what = "перезаезд"
     else:
         lose = m["pb"] if new_w == m["pa"] else m["pa"]
         m.update(done=True, w=new_w, l=lose, manual=True, dec_t=now)
         for pl in (new_w, lose):
-            send(pl, f"⚖️ {st['title']} · {m['name']}: организатор изменил решение — побеждает {nick(new_w)}.")
+            send(pl, f"⚖️ {sname(st)} · {m['name']}: организатор изменил решение — побеждает {nick(new_w)}.")
         what = f"победа {nick(new_w)}"
     for j in voters - {m["pa"], m["pb"], who}:
-        send(j, f"ℹ️ {st['title']} · {m['name']}: организатор отменил решение судей ({what}).")
+        send(j, f"ℹ️ {sname(st)} · {m['name']}: организатор отменил решение судей ({what}).")
     if not st.get("test"):
-        post_channel(f"↩️ {st['title']} · {m['name']}\n{nick(m['pa'])} vs {nick(m['pb'])}\nОрганизатор отменил решение судей: {what}.",
+        post_channel(f"↩️ {sname(st)} · {m['name']}\n{nick(m['pa'])} vs {nick(m['pb'])}\nОрганизатор отменил решение судей: {what}.",
                      kind="judge")
     if st["state"] == "done":
         st.update(state="run", places={}, pts={})
@@ -2376,7 +2423,7 @@ def undo_text(st, m):
             + "; ".join(f"{x['name']} ({nick(x['pa'])} vs {nick(x['pb'])})" for x in cas[:8])
             + (f" и ещё {len(cas) - 8}" if len(cas) > 8 else "") + ". Их пилоты получат новые пары.") if cas else ""
     fin = "\n\nЭтап уже завершён — он откроется снова, места и очки пересчитаются после новых решений." if st["state"] == "done" else ""
-    return (f"↩️ {st['title']} · {m['name']}\n{pa} vs {pb}\nСейчас: {now}.{warn}{fin}\n\n"
+    return (f"↩️ {sname(st)} · {m['name']}\n{pa} vs {pb}\nСейчас: {now}.{warn}{fin}\n\n"
             "Что сделать? Решение организатора важнее решения судей.")
 
 
@@ -2401,10 +2448,10 @@ def start_bracket(st, seeds, who=None):
     build_bracket(st, seeds[:st["size"]])
     out = [u for u in st["reg"] if u not in st["seeds"]]
     for u in out:
-        send(u, f"{st['title']}: в сетку топ-{st['size']} ты не прошёл. Спасибо за участие!")
+        send(u, f"{sname(st)}: в сетку топ-{st['size']} ты не прошёл. Спасибо за участие!")
     log(who, f"{st['title']}: построена сетка на {len(st['seeds'])}")
     if not st.get("test"):
-        post_channel(f"🏎 {st['title']}: сетка готова — {len(st['seeds'])} пилотов. Пары уже едут!", links())
+        post_channel(f"🏎 {sname(st)}: сетка готова — {len(st['seeds'])} пилотов. Пары уже едут!", links())
     advance(st)
     return "ok"
 
@@ -2453,7 +2500,7 @@ def public_data():
                                         "votes": [[nick(int(j)), v] for j, v in m["protest"]["votes"].items()] if m["protest"]["res"] else []}
                             if m.get("protest") else None})
         qual = sorted(([nick(int(u)), r["score"], r["st"], r.get("crit")] for u, r in st["qruns"].items()), key=lambda x: (x[2] != "ok", -x[1]))
-        stages.append({"id": st["id"], "n": st["n"], "title": st["title"], "date": st.get("date", ""), "state": st["state"],
+        stages.append({"id": st["id"], "n": st["n"], "title": st["title"], "date": st.get("date", ""), "track": st.get("track", ""), "state": st["state"],
                        "size": st["size"], "de": st["de"], "qual": st["qual"], "jn": st["jn"], "dl": st.get("dl", 0),
                        "pw": st.get("pw", 0), "season": st.get("season", 1), "test": st.get("test", False),
                        "appr": st.get("appr", False), "closed": bool(st.get("closed")),
@@ -2558,7 +2605,7 @@ def home(uid, chat=None, mid=None):
     c = club_of(uid)
     open_st = stage_list(["reg", "qual", "run"])
     text = (f"🏁 {TITLE}\n\n" + (f"Пилот: {p['nick']} · {('клуб ' + c['name']) if c else 'соло'}" if p else "Ты ещё не пилот.")
-            + ("\n\nСейчас: " + "; ".join(f"{s['title']} — {STATE_RU[s['state']]}" for s in open_st) if open_st else ""))
+            + ("\n\nСейчас: " + "; ".join(f"{sname(s)} — {STATE_RU[s['state']]}" for s in open_st) if open_st else ""))
     rows = [[x] for x in (reg_button(uid, s_) for s_ in open_st if s_["state"] == "reg") if x][:2] if p else []
     for s_ in open_st:
         if p and s_.get("start") and uid in s_["reg"] and uid not in s_.get("ci", []) and 0 < s_["start"] - time.time() < 7200:
@@ -2613,7 +2660,7 @@ def club_pick(uid, sid, mid=None):
     rows = [[b(f"{'✅' if u in sel else '▫️'} {nick(u)}" + (" · записан" if u in st["reg"] else " · заявка" if u in st.get("pend", []) else ""),
                f"rgs:{sid}:{u}")] for u in c["members"]]
     rows.append([b(f"📝 Записать выбранных ({len(sel)}/{CLUB_MAX})", f"rgs:{sid}:go")])
-    text = (f"👥 {c['name']} → {st['title']}\nОт клуба на этап — не больше {CLUB_MAX} пилотов. "
+    text = (f"👥 {c['name']} → {sname(st)}\nОт клуба на этап — не больше {CLUB_MAX} пилотов. "
             f"Отметь, кого записать (уже записанные отмечены).")
     return edit(uid, mid, text, kb(rows)) if mid else send(uid, text, kb(rows))
 
@@ -2630,7 +2677,7 @@ def register(uid, sid, quiet=False):
         return "Ты уже записан."
     c = club_of(uid)
     if c and len(club_on_stage(st, c["id"], uid)) >= CLUB_MAX:
-        return (f"От клуба {c['name']} на {st['title']} уже записано {CLUB_MAX} пилотов — это максимум для клуба на этапе. "
+        return (f"От клуба {c['name']} на {sname(st)} уже записано {CLUB_MAX} пилотов — это максимум для клуба на этапе. "
                 "Место освободится, если кто-то из них выйдет.")
     if len(st["reg"]) >= (REG_MAX if st["qual"] else st["size"]):
         return "Мест больше нет."
@@ -2638,7 +2685,7 @@ def register(uid, sid, quiet=False):
         if uid in st["pend"]:
             return "Заявка уже у организаторов."
         st["pend"].append(uid)
-        orgs_dm(f"📝 Заявка на {st['title']}: {mention(uid)}" + (f" · клуб {club_of(uid)['name']}" if club_of(uid) else " · соло"),
+        orgs_dm(f"📝 Заявка на {sname(st)}: {mention(uid)}" + (f" · клуб {club_of(uid)['name']}" if club_of(uid) else " · соло"),
                 kb([[b("✅ Принять", f"ap:{st['id']}:{uid}:ok"), b("❌ Отклонить", f"ap:{st['id']}:{uid}:no")]]))
         return "📝 Заявка отправлена организаторам — бот напишет, когда её рассмотрят."
     st["reg"].append(uid)
@@ -2649,7 +2696,7 @@ def register(uid, sid, quiet=False):
     cs, _ = car_check(pilot(uid).get("spec"))
     warn = {"bad": "\n⚠️ Машина не по регламенту — проверь анкету.", None: "\n⚠️ Заполни в анкете вес и колёса.",
             "unknown": "\n⚠️ Вес вне таблицы регламента — уточни у организаторов."}.get(cs, "")
-    return f"✅ Ты записан на {st['title']}.{warn}"
+    return f"✅ Ты записан на {sname(st)}.{warn}"
 
 
 def card_menu(uid):
@@ -2804,7 +2851,7 @@ def org_menu(uid):
 
 
 def draft_text(d):
-    return (("Изменение этапа" if d.get("edit") else "Новый этап") + f"\n\nНазвание: {d['title']}\nДата: {d.get('date') or '—'}"
+    return (("Изменение этапа" if d.get("edit") else "Новый этап") + f"\n\nНазвание: {d['title']}\nДата: {d.get('date') or '—'}\nТрасса: {d.get('track') or '—'}"
             + f"\nСетка: топ-{d['size']}\nЛузер-сетка: {'да' if d['de'] else 'нет'}\nКвалификация: {'да' if d['qual'] else 'нет'}"
             + f"\nСудей: {d['jn']}\nДедлайн на пару: {str(d.get('dl', 0)) + ' мин' if d.get('dl') else 'нет'}"
             + f"\nПротесты: {'в течение ' + str(d.get('pw', 0)) + ' мин после решения' if d.get('pw') else 'нет'}"
@@ -2821,7 +2868,7 @@ def draft_kb(d):
                [b(f"Заявки: {'с одобрением' if d.get('appr') else 'сразу'}", "sd:appr"),
                 b(f"Тест: {'да' if d.get('test') else 'нет'}", "sd:test")],
                [b(f"Класс: {CLASSES.get(d.get('cls') or 'proam')[0]}", "sd:cls")] if d.get("qual") else None,
-               [b("✏️ Название", "sd:title"), b("📅 Дата", "sd:date")],
+               [b("✏️ Название", "sd:title"), b("📅 Дата", "sd:date"), b("🛣 Трасса", "sd:track")],
                [b("✅ Сохранить" if d.get("edit") else "✅ Создать", "sd:ok"), b("✖️ Отмена", "sd:no")]])
 
 
@@ -2835,6 +2882,8 @@ def stage_menu(uid, st):
             rows.append([b("📋 Взять ТЗ из прошлого этапа", f"sa:{sid}:tzcopy")])
     if s in ("draft", "reg", "qual", "run"):
         rows.append([b(f"📆 Дни этапа ({len(st.get('days') or []) + 1})", f"sa:{sid}:days")])
+    if s in ("qual", "run"):  # в черновике и на регистрации трасса — в «⚙️ Настройки»
+        rows.append([b(f"🛣 Трасса: {st['track']}" if st.get("track") else "🛣 Указать трассу", f"sa:{sid}:track")])
     if s == "draft":
         rows.append([b("▶️ Открыть регистрацию", f"sa:{sid}:open"), b("🗑 Удалить", f"sa:{sid}:del")])
     if s == "reg":
@@ -2915,12 +2964,21 @@ def on_text(msg, uid, aw, text):
         S["car_rules"] = rules
         send(uid, "✅ Таблица автопроверки обновлена — пилоты сразу проверяются по ней.")
         return car_menu(uid)
+    if aw.startswith("st_track:") and is_org(uid):
+        st = S["stages"].get(aw.split(":")[1])
+        if not st or st["state"] == "done":
+            return send(uid, "Этап уже завершён — трассу не меняю.")
+        old = st.get("track", "")
+        st["track"] = track_text(text)
+        if st["track"] != old:
+            track_changed(uid, st, old)
+        return stage_menu(uid, st)
     if aw.startswith("dsq:") and is_org(uid):
         _, sid, x = aw.split(":")
         st = S["stages"].get(sid)
         if st:
             disqualify(st, int(x), text.strip(), uid)
-            return send(uid, f"⛔ {nick(int(x))} дисквалифицирован с {st['title']}.")
+            return send(uid, f"⛔ {nick(int(x))} дисквалифицирован с {sname(st)}.")
         return
     if aw == "duel_who" and pilot(uid):
         x = find_pilot_uid(text)
@@ -3017,7 +3075,7 @@ def on_text(msg, uid, aw, text):
         if not p:
             for st in stage_list(["reg"]):
                 if not st.get("closed"):
-                    send(uid, f"🏁 Сейчас идёт регистрация: {st['title']}. Можно ехать соло или в составе клуба.",
+                    send(uid, f"🏁 Сейчас идёт регистрация: {sname(st)}. Можно ехать соло или в составе клуба.",
                          kb([[reg_button(uid, st, short=True)]]))
         return home(uid)
     if aw in ("club_name", "club_rename"):
@@ -3046,11 +3104,13 @@ def on_text(msg, uid, aw, text):
              + (f"\nТы сейчас в клубе {club_of(target)['name']} — переход должен одобрить его капитан." if club_of(target) else ""),
              kb([[b("✅ Вступить", f"cl:ok:{own['id']}"), b("❌ Нет", f"cl:no:{own['id']}")]]))
         return send(uid, f"Приглашение отправлено {nick(target)}.")
-    if aw in ("draft_title", "draft_date"):
+    if aw in ("draft_title", "draft_date", "draft_track"):
         d = u.get("draft")
         if d:
             if aw == "draft_title":
                 d["title"] = text.strip()[:60]
+            elif aw == "draft_track":
+                d["track"] = track_text(text)
             else:
                 ts = parse_start(text)
                 d["start"] = ts
@@ -3067,7 +3127,7 @@ def on_text(msg, uid, aw, text):
             return send(uid, "Не нашёл. Судья должен сначала открыть бота и нажать Start. Подойдёт @ник в Телеграме, ник пилота или ID из /myid.")
         if target not in st["judges"]:
             st["judges"].append(target)
-            send(target, f"👨‍⚖️ Тебя назначили судьёй: {st['title']}. Заезды будут приходить сюда, в личку."
+            send(target, f"👨‍⚖️ Тебя назначили судьёй: {sname(st)}. Заезды будут приходить сюда, в личку."
                          "\nЕсли что-то потерялось — /judge пришлёт всё, что ждёт решения.")
             log(uid, f"{st['title']}: судья {nick(target)}")
             judge_resend(target, st["id"], quiet=True)
@@ -3228,7 +3288,7 @@ def on_text(msg, uid, aw, text):
 def judges_menu(uid, st):
     rows = [[b(f"✖️ {nick(j)}", f"sj:{st['id']}:rm:{j}")] for j in st["judges"]]
     rows += [[b("➕ Добавить судью", f"sj:{st['id']}:add")], [b("⬅️ К этапу", f"sm:{st['id']}")]]
-    send(uid, f"👨‍⚖️ Судьи · {st['title']} (нужно: {st['jn']})\n"
+    send(uid, f"👨‍⚖️ Судьи · {sname(st)} · нужно: {st['jn']}\n"
               + ("\n".join(f"• {mention(j)}" for j in st["judges"]) or "Пока никого."), kb(rows))
 
 
@@ -3352,7 +3412,7 @@ def group_msg(msg, chat, frm):
         done = sum(1 for m in st["matches"] if m["done"] and not m["bye"])
         total = sum(1 for m in st["matches"] if not m["bye"])
         lines = [f"• {m['name']}: {nick(m['pa'])} vs {nick(m['pb'])} — {'у судей' if try_open(m) else 'катают'}" for m in open_m[:15]]
-        return gsend(cid, f"📡 {st['title']} · решено пар {done} из {total}\n\n" + ("\n".join(lines) or "Открытых пар нет — ждём следующий раунд."),
+        return gsend(cid, f"📡 {sname(st)} · решено пар {done} из {total}\n\n" + ("\n".join(lines) or "Открытых пар нет — ждём следующий раунд."),
                     kb([[url_btn("📱 Сетка в приложении", APP_URL)]]))
     if cmd == "/app":
         return gsend(cid, "📱 Сетки, таблицы, страницы клубов и регламент — в приложении чемпионата.", kb(group_links()))
@@ -3893,7 +3953,7 @@ def org_cb(cq, uid, p):
         return answer(cq, "Отказано.")
     if k == "st":
         u["draft"] = {"title": f"Этап {S['seq'].get('stage', 0) + 1}", "date": "", "size": 32, "de": False, "qual": True, "jn": 3, "dl": 0, "pw": 0,
-                      "test": False, "appr": False, "cls": "proam"}
+                      "test": False, "appr": False, "cls": "proam", "track": ""}
         answer(cq)
         return send(uid, draft_text(u["draft"]), draft_kb(u["draft"]))
     if k == "sd":
@@ -3916,10 +3976,10 @@ def org_cb(cq, uid, p):
         elif act == "cls":
             order = list(CLASSES)
             d["cls"] = order[(order.index(d.get("cls") or "proam") + 1) % len(order)]
-        elif act in ("title", "date"):
+        elif act in ("title", "date", "track"):
             u["aw"] = f"draft_{act}"
             answer(cq)
-            return send(uid, "Название этапа:" if act == "title" else
+            return send(uid, "Название этапа:" if act == "title" else TRACK_ASK if act == "track" else
                         "Дата и время старта по Москве, например: 25.11 19:00 или 25 ноября 19:00")
         elif act == "no":
             u.pop("draft", None)
@@ -3934,7 +3994,12 @@ def org_cb(cq, uid, p):
                 if d.get("start") != st.get("start"):
                     st["rem"] = {}  # время старта поменялось — напоминания пойдут заново
                 st.update({x: d.get(x) for x in ("title", "date", "size", "de", "qual", "jn", "dl", "pw", "test", "appr", "start", "cls")})
+                old_track, st["track"] = st.get("track", ""), d.get("track") or ""
                 log(uid, f"{st['title']}: изменены настройки")
+                if st["track"] != old_track:
+                    track_changed(uid, st, old_track)
+                elif st["state"] == "reg" and st.get("chmid") and S.get("channel") and not st.get("test"):
+                    edit(S["channel"]["id"], st["chmid"], reg_post_text(st), kb(links(st["id"])))  # дата или формат в посте регистрации
             else:
                 st = new_stage(d)
                 log(uid, f"создан {st['title']}")
@@ -3958,7 +4023,7 @@ def org_cb(cq, uid, p):
             j = int(p[3])
             if j in st["judges"]:
                 st["judges"].remove(j)
-                send(j, f"👨‍⚖️ Ты больше не судья: {st['title']}.")
+                send(j, f"👨‍⚖️ Ты больше не судья: {sname(st)}.")
                 log(uid, f"{st['title']}: снят судья {nick(j)}")
         answer(cq)
         return judges_menu(uid, st)
@@ -4011,7 +4076,7 @@ def org_cb(cq, uid, p):
                     if st["tz"].get(kind):
                         send_tz(x, st, kind)
             return answer(cq, res, True)
-        send(x, f"❌ Заявку на {st['title']} отклонили.")
+        send(x, f"❌ Заявку на {sname(st)} отклонили.")
         return answer(cq, "Отклонено", True)
     if k == "bn":
         answer(cq)
@@ -4226,9 +4291,13 @@ def stage_action(cq, uid, st, act, extra):
         if s not in ("draft", "reg"):
             return answer(cq, "Этап уже начался.", True)
         user(uid)["draft"] = {x: st.get(x, 0) for x in ("title", "date", "size", "de", "qual", "jn", "dl", "pw", "test", "appr")} | \
-            {"edit": st["id"], "start": st.get("start"), "cls": st.get("cls", "proam")}
+            {"edit": st["id"], "start": st.get("start"), "cls": st.get("cls", "proam"), "track": st.get("track", "")}
         answer(cq)
         return send(uid, draft_text(user(uid)["draft"]), draft_kb(user(uid)["draft"]))
+    if act == "track" and s != "done":
+        user(uid)["aw"] = f"st_track:{st['id']}"
+        answer(cq)
+        return send(uid, TRACK_ASK + (f"\nСейчас: {st['track']}" if st.get("track") else ""))
     if act == "del" and s != "draft":
         answer(cq)
         real_done = s == "done" and not st.get("test")
@@ -4268,25 +4337,22 @@ def stage_action(cq, uid, st, act, extra):
         st["state"] = "reg"
         log(uid, f"{st['title']}: открыта регистрация")
         for x in ([] if st.get("test") else list(S["pilots"])):
-            send(int(x), f"🏁 Открыта регистрация: {st['title']}" + (f" · {st['date']}" if st.get("date") else "")
+            send(int(x), f"🏁 Открыта регистрация: {st['title']}" + (f" · {st['date']}" if st.get("date") else "") + trk_line(st)
                  + f"\nТоп-{st['size']}, {'с квалификацией' if st['qual'] else 'без квалификации'}.",
                  kb([[b("✋ Участвую", f"rg:{st['id']}")]]))
         if not st.get("test"):
-            st["chmid"] = post_channel(f"🏁 Открыта регистрация: {st['title']}" + (f"\n📅 Старт: {fmt_start(st['start'])}" if st.get("start") else
-                                                                     (f" · {st['date']}" if st.get("date") else ""))
-                         + f"\nТоп-{st['size']}, {'с квалификацией' if st['qual'] else 'без квалификации'}. Соло или в составе клуба.",
-                         links(st["id"]), pin=True)
+            st["chmid"] = post_channel(reg_post_text(st), links(st["id"]), pin=True)
         answer(cq, "Регистрация открыта")
         return stage_menu(uid, st)
     if act == "close" and s == "reg":
         st["closed"] = True
         log(uid, f"{st['title']}: регистрация закрыта досрочно")
         for x in st["reg"]:
-            send(x, f"🔒 Регистрация на {st['title']} закрыта. Ты в списке — жди сетку.")
+            send(x, f"🔒 Регистрация на {sname(st)} закрыта. Ты в списке — жди сетку.")
         answer(cq, "Регистрация закрыта")
         nxt = [b("⏱ Начать квалификацию", f"sa:{st['id']}:qual")] if st["qual"] else \
             [b("🎲 Сетка жребием", f"sa:{st['id']}:br"), b("🏗 По очкам сезона", f"sa:{st['id']}:bp")]
-        return send(uid, f"🔒 Регистрация на {st['title']} закрыта.\n\n{readiness(st)}\n\nЧто дальше?" +
+        return send(uid, f"🔒 Регистрация на {sname(st)} закрыта.\n\n{readiness(st)}\n\nЧто дальше?" +
                     ("\n⚠️ Сначала назначь судей — иначе заезды некому будет решать." if not st["judges"] else ""),
                     kb([nxt, [b("👨‍⚖️ Судьи", f"sj:{st['id']}"), b("🔓 Открыть снова", f"sa:{st['id']}:reopen")],
                         [b("⬅️ К этапу", f"sm:{st['id']}")]]))
@@ -4402,7 +4468,7 @@ def stage_action(cq, uid, st, act, extra):
         return send(uid, f"Причина дисквалификации {nick(int(extra[0]))}:")
     if act == "csv":
         answer(cq)
-        return send_file(uid, f"KRC_{st['title']}.csv".replace(" ", "_"), stage_csv(st), f"Итоги: {st['title']}")
+        return send_file(uid, f"KRC_{st['title']}.csv".replace(" ", "_"), stage_csv(st), f"Итоги: {sname(st)}")
     if act == "list":
         answer(cq)
         rows = [[b(f"✖️ {nick(x)}", f"sa:{st['id']}:kick:{x}") for x in st["reg"][i:i + 2]] for i in range(0, len(st["reg"]), 2)]
@@ -4414,7 +4480,7 @@ def stage_action(cq, uid, st, act, extra):
         if x in st["reg"]:
             st["reg"].remove(x)
             st["qruns"].pop(str(x), None)
-            send(x, f"Организатор снял тебя с этапа {st['title']}.")
+            send(x, f"Организатор снял тебя с этапа {sname(st)}.")
             log(uid, f"{st['title']}: снят {nick(x)}")
         return answer(cq, "Снят", True)
     busy = [x for x in stage_list(["qual", "run"]) if x["id"] != st["id"]]
@@ -4424,7 +4490,7 @@ def stage_action(cq, uid, st, act, extra):
         st["state"] = "qual"
         log(uid, f"{st['title']}: квалификация")
         for x in st["reg"]:
-            send(x, f"⏱ {st['title']}: квалификация открыта! Пришли сюда видео соло-заезда по ТЗ, потом бот спросит счёт.")
+            send(x, f"⏱ {st['title']}: квалификация открыта!{trk_line(st)}\nПришли сюда видео соло-заезда по ТЗ, потом бот спросит счёт.")
             if st["tz"].get("q"):
                 send_tz(x, st, "q")
         if not st["judges"]:
@@ -4617,12 +4683,12 @@ def remind_judges(now):
                 t["rem"] = 1
                 changed = True
                 for j in silent:
-                    send(j, f"⏰ Ждём твой голос: {st['title']} · {m['name']} ({side_name(m, 'a')} vs {side_name(m, 'b')}). "
+                    send(j, f"⏰ Ждём твой голос: {sname(st)} · {m['name']} ({side_name(m, 'a')} vs {side_name(m, 'b')}). "
                             f"Заезд ждёт уже {int((now - t['t']) // 60)} мин.", kb([[b("📨 Прислать заезд снова", "jr")]]))
             elif t.get("rem") == 1 and now - t["t"] > JUDGE_ESCALATE_MIN * 60:
                 t["rem"] = 2
                 changed = True
-                orgs_dm(f"⚠️ {st['title']} · {m['name']} ({side_name(m, 'a')} vs {side_name(m, 'b')}): заезд ждёт решения "
+                orgs_dm(f"⚠️ {sname(st)} · {m['name']} ({side_name(m, 'a')} vs {side_name(m, 'b')}): заезд ждёт решения "
                         f"{int((now - t['t']) // 60)} мин. Не проголосовали: {', '.join(nick(j) for j in silent) or 'судей нет'}.\n"
                         "Можно добавить судью или поставить результат вручную.",
                         kb([[b("👨‍⚖️ Судьи", f"sj:{st['id']}"), b("🛠 Результат вручную", f"sa:{st['id']}:man")]]))
@@ -4638,16 +4704,16 @@ def stage_days(st, now):
         if 3600 < lx <= 86400 and not rem.get(f"D{i}d"):
             rem[f"D{i}d"], changed = 1, True
             for y in who:
-                send(y, f"⏰ Завтра {st['title']} продолжается: день {i + 1}, {top_name(x['top'])} — {fmt_start(x['start'])}.")
+                send(y, f"⏰ Завтра {sname(st)} продолжается: день {i + 1}, {top_name(x['top'])} — {fmt_start(x['start'])}.")
         if 0 < lx <= 3600 and not rem.get(f"D{i}h"):
             rem[f"D{i}h"] = rem[f"D{i}d"] = 1
             changed = True
             for y in who:
-                send(y, f"⏰ Через час день {i + 1} этапа {st['title']}: {top_name(x['top'])}. Пары откроются в {fmt_start(x['start'])}.")
+                send(y, f"⏰ Через час день {i + 1} этапа {sname(st)}: {top_name(x['top'])}. Пары откроются в {fmt_start(x['start'])}.")
         if 0 < lx <= 900 and not rem.get(f"D{i}j"):
             rem[f"D{i}j"], changed = 1, True
             for j in st["judges"]:
-                send(j, f"⚖️ Через 15 минут день {i + 1} этапа {st['title']}.")
+                send(j, f"⚖️ Через 15 минут день {i + 1} этапа {sname(st)}.")
         if lx <= 0 and i == st.get("dayn", 0) + 1:
             open_day(st)
             changed = True
@@ -4667,22 +4733,22 @@ def stage_reminders(now):
             rem["d"] = 1
             changed = True
             for x in st["reg"]:
-                send(x, f"⏰ Завтра — {st['title']}, старт {fmt_start(t0)}. Ты в списке участников.")
+                send(x, f"⏰ Завтра — {sname(st)}, старт {fmt_start(t0)}. Ты в списке участников.")
         if 0 < left <= 3600 and not rem.get("h"):
             rem["h"] = rem["d"] = 1
             changed = True
             for x in st["reg"]:
-                send(x, f"⏰ Через час старт: {st['title']} ({fmt_start(t0)}). Подтверди, что ты на месте:",
+                send(x, f"⏰ Через час старт: {sname(st)}, {fmt_start(t0)}. Подтверди, что ты на месте:",
                      kb([[b("✅ Я на месте", f"ci:{st['id']}")]]))
         if 0 < left <= 900 and not rem.get("j"):
             rem["j"] = 1
             changed = True
             for j in st["judges"]:
-                send(j, f"⚖️ Через 15 минут старт {st['title']} — ты судья этапа. /judge пришлёт всё, что ждёт решения.")
+                send(j, f"⚖️ Через 15 минут старт {sname(st)} — ты судья этапа. /judge пришлёт всё, что ждёт решения.")
         if left <= 0 and not rem.get("s"):
             rem.update(s=1, h=1, d=1, j=1)
             changed = True
-            orgs_dm(f"🏁 Время старта: {st['title']}. Отметились «на месте»: {len(st.get('ci', []))} из {len(st['reg'])}.",
+            orgs_dm(f"🏁 Время старта: {sname(st)}. Отметились «на месте»: {len(st.get('ci', []))} из {len(st['reg'])}.",
                     kb([[b("⚙️ К этапу", f"sm:{st['id']}")]]))
     return changed
 

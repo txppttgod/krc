@@ -612,6 +612,7 @@ const BG = (() => {
     v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,.42)'); tc.fillStyle = v; tc.fillRect(0, 0, W, H);
   }
   function resize() {
+    if (!innerWidth || !innerHeight) return;  // окно ещё без размера (фоновая вкладка) — нарисуем при следующем resize
     dpr = Math.min(window.devicePixelRatio || 1, lowCPU ? 1.5 : 2);
     W = innerWidth; H = innerHeight;
     const keep = G && G.P ? G.P.s[cars[0].idx] / G.P.S : rng(SEED + 7)();
@@ -782,7 +783,7 @@ const BG = (() => {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.globalAlpha = 1;
   }
   const FRAME_MS = lowCPU ? 31 : 15;
-  function loop(now) { raf = requestAnimationFrame(loop); if (now - last < FRAME_MS) return; frame(now); }
+  function loop(now) { raf = requestAnimationFrame(loop); if (!G || now - last < FRAME_MS) return; frame(now); }
   function start() { if (!running() || raf || document.hidden) return; last = performance.now(); raf = requestAnimationFrame(loop); }
   function stop() { cancelAnimationFrame(raf); raf = 0; }
   document.addEventListener('visibilitychange', () => document.hidden ? stop() : start());
@@ -1053,17 +1054,17 @@ function renderHome() {
     ${lv ? `<div class="livetag" onclick="openStage('${lv.id}')"><b>LIVE</b><span>${esc(lv.title)} · ${lvTxt}</span></div>` : ''}</div></div>`;
   const upcoming = D.stages.flatMap(x => {
     const nd = nextDay(x);
-    if (nd && nd.start) return [{ id: x.id, title: x.title + ' · день ' + nd.n, start: nd.start }];
+    if (nd && nd.start) return [{ id: x.id, title: x.title + ' · день ' + nd.n, start: nd.start, track: x.track }];
     return x.start && ['reg', 'qual', 'run'].includes(x.state) && x.start * 1000 > Date.now() - 3 * 3600e3 ? [x] : [];
   }).sort((a, b) => a.start - b.start).slice(0, 3);
   if (upcoming.length) h += `<h3>Календарь</h3><div class="card">${upcoming.map(x => `<div class="row click" onclick="openStage('${x.id}')">
-    <div class="nm">${esc(x.title)}<small>${fmtStart(x.start)}</small></div><span class="cnt">${until(x.start)}</span></div>`).join('')}</div>`;
+    <div class="nm">${esc(x.title)}<small>${fmtStart(x.start)}${x.track ? ' · ' + esc(x.track) : ''}</small></div><span class="cnt">${until(x.start)}</span></div>`).join('')}</div>`;
   if ((D.news || []).length) h += `<h3>Новости</h3><div class="card">${D.news.slice(0, 3).map(n => `<div class="news">
     <div class="d">${new Date(n.t * 1000).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}</div><div class="text">${esc(n.text)}</div></div>`).join('')}</div>`;
   if (st) {
     h += `<div class="card"><div class="lbl">${st.state === 'done' ? 'Последний этап' : 'Сейчас'}</div>
       <h3 style="margin:4px 0">${esc(st.title)} ${badge(st)}</h3>
-      <div class="note">${st.date ? esc(st.date) + ' · ' : ''}топ-${st.size} · ${st.de ? 'с лузер-сеткой' : 'на вылет'} · записано ${st.reg.length}</div>
+      <div class="note">${st.date ? esc(st.date) + ' · ' : ''}${st.track ? 'трасса ' + esc(st.track) + ' · ' : ''}топ-${st.size} · ${st.de ? 'с лузер-сеткой' : 'на вылет'} · записано ${st.reg.length}</div>
       ${st.start && st.state === 'reg' ? `<div class="note" style="margin-top:4px">Старт ${until(st.start)}${st.start * 1000 - Date.now() < 3 * 3600e3 ? ' · на месте ' + st.ci + ' из ' + st.reg.length : ''}</div>` : ''}
       ${nextDay(st) ? `<div class="note" style="margin-top:4px">${st.live || st.matches.some(m => m.live) ? 'Сейчас день ' + ((st.dayn || 0) + 1) + ' · ' : 'Перерыв · '}день ${nextDay(st).n} (${topName(nextDay(st).top)}) ${nextDay(st).start ? until(nextDay(st).start) : '— время уточняется'}</div>` : ''}
       ${stageProgress(st)}
@@ -1083,7 +1084,7 @@ function renderStages() {
   const all = D.stages.filter(s => s.state !== 'draft'), list = all.filter(s => (s.season || 1) === curSeason()), old = all.filter(s => (s.season || 1) !== curSeason());
   const card = s => `<div class="card ${s.state === 'run' || s.state === 'qual' ? 'live' : ''}" onclick="openStage('${s.id}')" style="cursor:pointer">
     <div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(s.title)}</b>${badge(s)}</div>
-    <div class="note">${s.date ? esc(s.date) + ' · ' : ''}топ-${s.size} · ${s.de ? 'лузер-сетка' : 'на вылет'} · ${s.qual ? 'квалификация' : 'без квалификации'} · судей ${s.jn}</div>
+    <div class="note">${s.date ? esc(s.date) + ' · ' : ''}${s.track ? 'трасса ' + esc(s.track) + ' · ' : ''}топ-${s.size} · ${s.de ? 'лузер-сетка' : 'на вылет'} · ${s.qual ? 'квалификация' : 'без квалификации'} · судей ${s.jn}</div>
     ${s.state === 'done' && s.places.length ? `<div style="margin-top:8px"><span class="medal m1">1</span>${esc(s.places[0][0].nick)}${s.places[1] ? ' &nbsp;<span class="medal m2">2</span>' + esc(s.places[1][0].nick) : ''}${s.places[2] ? ' &nbsp;<span class="medal m3">3</span>' + esc(s.places[2][0].nick) : ''}</div>` : ''}
   </div>`;
   document.getElementById('stages').innerHTML = `<h2>Этапы · ${esc(D.season ? D.season.name : '')}</h2>` + (list.length ? list.map(card).join('') : '<div class="empty">В этом сезоне этапов пока нет</div>')
@@ -1105,7 +1106,7 @@ function renderStage() {
   let h = `<a class="back" href="#" onclick="show('stages');return false">← Этапы</a><h2>${esc(st.title)} ${badge(st)}</h2>
     <div class="chips">${tabs.map(([k, t]) => `<span class="chip ${stageTab === k ? 'on' : ''}" onclick="setTab('${k}')">${t}</span>`).join('')}</div>`;
   if (stageTab === 'info') {
-    h += `<div class="card">${st.start ? `<div>Старт: ${fmtStart(st.start)} · <b>${until(st.start)}</b></div>` : st.date ? `<div>Дата: ${esc(st.date)}</div>` : ''}
+    h += `<div class="card">${st.start ? `<div>Старт: ${fmtStart(st.start)} · <b>${until(st.start)}</b></div>` : st.date ? `<div>Дата: ${esc(st.date)}</div>` : ''}${st.track ? `<div>Трасса: <b>${esc(st.track)}</b></div>` : ''}
       ${st.start && st.state === 'reg' && st.start * 1000 - Date.now() < 3 * 3600e3 ? `<div>Отметились «на месте»: ${st.ci} из ${st.reg.length}</div>` : ''}
       <div>Сетка: топ-${st.size}, ${st.de ? 'с лузер-сеткой' : 'на вылет'}, заезд за 3-е место есть всегда</div>
       <div>Квалификация: ${st.qual ? 'да, по видео соло-заезда' : 'нет, посев по очкам сезона или жребием'}</div>
@@ -1346,7 +1347,7 @@ function openMatch(sid, mid) {
   hap('light');
   const nm = p => p ? esc(p.nick) : '—';
   const res = { a: m.a && m.a.nick, b: m.b && m.b.nick, omt: 'OMT', reset: 'сброшено', rej: 'заезд не принят', annul: 'отменено организатором' };
-  let h = `<div style="color:var(--muted);font-size:13px">${esc(st.title)} · ${esc(m.name)}</div>
+  let h = `<div style="color:var(--muted);font-size:13px">${esc(st.title)}${st.track ? ' · ' + esc(st.track) : ''} · ${esc(m.name)}</div>
     <div class="vs"><div class="${m.w === 'a' ? 'w' : ''}"><b>${nm(m.a)}</b><span class="note">${esc((m.a && m.a.club) || 'соло')}${m.sa ? ' · посев ' + m.sa : ''}</span></div>
     <span class="note">vs</span><div class="${m.w === 'b' ? 'w' : ''}"><b>${nm(m.b)}</b><span class="note">${esc((m.b && m.b.club) || 'соло')}${m.sb ? ' · посев ' + m.sb : ''}</span></div></div>`;
   h += `<div class="note">${m.bye ? 'Автопроход — соперника не было.' : m.done ? (m.manual ? 'Результат поставил организатор.' : 'Пара решена судьями.') : m.judging ? 'Заезд у судей, ждём решения.' : m.live ? 'Пилоты катают — ждём видео.' : locked(st, m) ? `Пара едет в день ${m.day + 1}${st.days[m.day - 1].start ? ' — ' + fmtStart(st.days[m.day - 1].start) : ''}.` : 'Пара ещё не определилась.'}${m.omt ? ` OMT: ${m.omt}.` : ''}</div>`;
@@ -1672,7 +1673,7 @@ async function drawResults(st) {
   RR(60, 56, 84, 84, 20, '#e8452c'); T('KRC', 102, 100, `30px ${RACE}`, '#fff', 'center');
   T('KHINKALI RACING', 166, 84, `30px ${RACE}`, '#f2f2f4'); T('CHAMPIONSHIP', 166, 120, `30px ${RACE}`, '#8c8c98');
   T('ИТОГИ ЭТАПА', Wc / 2, 236, `84px ${RACE}`, '#f2f2f4', 'center');
-  const sub = st.title + (st.date ? ' · ' + st.date : '') + (st.test ? ' · тестовый' : '');
+  const sub = st.title + (st.track ? ' · ' + st.track : '') + (st.date ? ' · ' + st.date : '') + (st.test ? ' · тестовый' : '');
   x.font = fitFont(x, sub, 900, 40, RACE); T(sub, Wc / 2, 306, x.font, '#e8452c', 'center');
   const pl = st.places.slice().sort((a, b) => a[1] - b[1]);
   // подиум: 2 — 1 — 3
