@@ -876,13 +876,17 @@ function openTg(url) {
 // Кнопка записи: записан / заявка на рассмотрении / записаться
 function regBlock(st) {
   if (st.state !== 'reg') return '';
-  const my = (ME.reg || {})[st.id];
+  const my = (ME.reg || {})[st.id], wait = st.wait || [], full = !st.qual && st.reg.length >= st.size;
   if (my === 'in') return '<div class="note" style="margin-top:10px">✓ Ты записан на этот этап</div>';
-  const need = st.grow ? Math.max(0, st.grow - st.reg.length - (st.pend_n || 0)) : 0;
-  const res = st.grow ? `В резерве ${st.pend_n || 0} · ` + (need ? `до топ-${st.grow} не хватает ${need}` : `хватает на топ-${st.grow}`) : '';
-  if (my === 'pend') return `<div class="note" style="margin-top:10px">${st.grow ? `Ты в резерве на топ-${st.grow}: если сетку расширят, бот напишет. ${res}` : 'Заявка у организаторов — бот напишет, когда её рассмотрят'}</div>`;
+  if (my === 'wait') {
+    const n = wait.findIndex(p => p && ME.pid && p.id === ME.pid) + 1;
+    return `<div class="note" style="margin-top:10px">Ты в запасе${n ? ' №' + n : ''} — если кто-то выйдет, бот сам запишет тебя в сетку</div>`;
+  }
+  const need = st.grow ? Math.max(0, st.grow - st.reg.length - wait.length - (st.pend_n || 0)) : 0;
+  const grow = st.grow ? ` Наберётся на топ-${st.grow} — сетку могут расширить` + (need ? ` (не хватает ${need})` : '') + '.' : '';
+  if (my === 'pend') return `<div class="note" style="margin-top:10px">Заявка у организаторов — бот напишет, когда её рассмотрят.${full ? ' Сетка набрана: могут взять в запас.' + grow : ''}</div>`;
   if (st.closed) return '<div class="note" style="margin-top:10px">Регистрация закрыта — скоро сетка</div>';
-  if (st.grow) return link('Подать заявку в резерв', 'rg_' + st.id) + `<div class="note" style="margin-top:6px">Топ-${st.size} набран. Наберётся ещё ${st.grow - st.size} — поедем топ-${st.grow}. ${res}</div>`;
+  if (full) return link(st.appr ? 'Подать заявку в запас' : 'Записаться в запас', 'rg_' + st.id) + `<div class="note" style="margin-top:6px">Топ-${st.size} набран. В запасе ${wait.length}: если кто-то выйдет, место займёт следующий по очереди.${grow}</div>`;
   return link(st.appr ? 'Подать заявку на этап' : 'Записаться на этап', 'rg_' + st.id) + '<div class="note" style="margin-top:6px">Соло или в составе клуба — одна кнопка для всех</div>';
 }
 const link = (text, arg, cls = 'btn') => `<a class="${cls}" href="#" onclick="openTg('${tme(arg)}');return false">${text}</a>`;
@@ -1067,7 +1071,7 @@ function renderHome() {
   if (st) {
     h += `<div class="card"><div class="lbl">${st.state === 'done' ? 'Последний этап' : 'Сейчас'}</div>
       <h3 style="margin:4px 0">${esc(st.title)} ${badge(st)}</h3>
-      <div class="note">${st.date ? esc(st.date) + ' · ' : ''}${st.track ? 'трасса ' + esc(st.track) + ' · ' : ''}топ-${st.size} · ${st.de ? 'с лузер-сеткой' : 'на вылет'} · записано ${st.reg.length}</div>
+      <div class="note">${st.date ? esc(st.date) + ' · ' : ''}${st.track ? 'трасса ' + esc(st.track) + ' · ' : ''}топ-${st.size} · ${st.de ? 'с лузер-сеткой' : 'на вылет'} · записано ${st.reg.length}${(st.wait || []).length ? ' · запас ' + st.wait.length : ''}</div>
       ${st.start && st.state === 'reg' ? `<div class="note" style="margin-top:4px">Старт ${until(st.start)}${st.start * 1000 - Date.now() < 3 * 3600e3 ? ' · на месте ' + st.ci + ' из ' + st.reg.length : ''}</div>` : ''}
       ${nextDay(st) ? `<div class="note" style="margin-top:4px">${st.live || st.matches.some(m => m.live) ? 'Сейчас день ' + ((st.dayn || 0) + 1) + ' · ' : 'Перерыв · '}день ${nextDay(st).n} (${topName(nextDay(st).top)}) ${nextDay(st).start ? until(nextDay(st).start) : '— время уточняется'}</div>` : ''}
       ${stageProgress(st)}
@@ -1141,6 +1145,8 @@ function renderStage() {
   } else if (stageTab === 'reg') {
     h += st.reg.length ? `<div class="card">${st.reg.map((p, i) => `<div class="row"><span class="pl">${i + 1}</span><div class="nm">${esc(pn(p))}<small>${esc(p.club || 'соло')}</small></div></div>`).join('')}</div>`
       : '<div class="empty">Пока никто не записался.</div>';
+    if ((st.wait || []).length) h += `<h3>Запас</h3><div class="card">${st.wait.map((p, i) => `<div class="row"><span class="pl">${i + 1}</span><div class="nm">${esc(pn(p))}<small>${esc(p.club || 'соло')}</small></div></div>`).join('')}</div>
+      <p class="note">Если кто-то из сетки выйдет, его место займёт первый в запасе.</p>`;
   } else if (stageTab === 'feed') {
     h += feedHTML(st);
   } else if (stageTab === 'picks') {

@@ -434,7 +434,19 @@ st4 = "4"
 tap(2, f"sa:{st4}:open")
 for i in range(101, 117):
     tap(i, f"rg:{st4}")
-c = tap(117, f"rg:{st4}"); check("no more places than bracket", "Мест больше нет" in texts(c))
+c = tap(117, f"rg:{st4}"); check("full bracket: registration goes to the waiting list", 117 in S()["stages"][st4]["wait"] and "запасе №1" in texts(c))
+c = tap(117, f"rg:{st4}"); check("waiting list: no double entry", S()["stages"][st4]["wait"] == [117] and "уже в запасе" in texts(c))
+tap(118, f"rg:{st4}")
+c = tap(117, "m:stages"); check("pilot sees his place in the waiting list", f"ul:{st4}" in btns(c) and "Запас №1" in str(c))
+c = tap(2, f"sa:{st4}:list")
+check("organizer sees the waiting list", "Запас (2)" in texts(c) and f"sa:{st4}:wkick:118" in btns(c))
+c = tap(2, f"sa:{st4}:wkick:118"); check("organizer removes from the waiting list", S()["stages"][st4]["wait"] == [117]
+                                         and any(q.get("chat_id") == 118 and "из запаса" in (q.get("text") or "") for m, q in c))
+tap(2, f"sa:{st4}:close")
+c = tap(116, f"ul:{st4}")
+check("closed registration: leaver replaced from the waiting list", 117 in S()["stages"][st4]["reg"] and 116 not in S()["stages"][st4]["reg"]
+      and not S()["stages"][st4]["wait"] and any(q.get("chat_id") == 117 and "ты в сетке" in (q.get("text") or "") for m, q in c)
+      and any(q.get("chat_id") == 2 and "место занял" in (q.get("text") or "") for m, q in c))
 c = tap(2, f"sa:{st4}:del"); check("cannot delete started registration", st4 in S()["stages"])
 
 # ---------- регламент и публичные данные ----------
@@ -1754,31 +1766,33 @@ for u_ in range(4000, 4016):
 s41 = S()["stages"][st41]
 check("T16 filled by approvals", len(s41["reg"]) == 16 and not s41["pend"])
 check("chat told: top-16 is full, reserve is open", any(q.get("chat_id") == -100555 and "топ-16 набран" in (q.get("text") or "") for m, q in c)
-      and any(m == "editMessageText" and q.get("message_id") == s41["chmid"] and "заявки принимаем в резерв" in (q.get("text") or "") for m, q in c))
+      and any(m == "editMessageText" and q.get("message_id") == s41["chmid"] and "запись в запас" in (q.get("text") or "") for m, q in c))
 c = tap(4016, f"rg:{st41}")
-check("application after the bracket is full goes to reserve", 4016 in S()["stages"][st41]["pend"] and "в резерве" in texts(c)
-      and "Мест больше нет" not in texts(c) and f"sa:{st41}:grow" in btns(c))
+check("application after the bracket is full waits for the organizer", 4016 in S()["stages"][st41]["pend"] and "в запас" in texts(c)
+      and "Мест больше нет" not in texts(c) and f"sa:{st41}:grow" in btns(c) and f"ap:{st41}:4016:ok" in btns(c))
 c = tap(2, f"ap:{st41}:4016:ok")
-check("approving into a full bracket keeps the application", 4016 in S()["stages"][st41]["pend"] and 4016 not in S()["stages"][st41]["reg"]
-      and "Мест нет" in texts(c) and "расширь сетку до топ-32" in texts(c))
-c = tap(2, f"sm:{st41}"); check("stage menu: reserve and expand button", f"sa:{st41}:grow" in btns(c) and "в резерве 1" in texts(c))
-c = tap(4016, "m:stages"); check("pilot sees he is in reserve", f"ul:{st41}" in btns(c))
+check("approving into a full bracket puts into the waiting list", S()["stages"][st41]["wait"] == [4016] and not S()["stages"][st41]["pend"]
+      and 4016 not in S()["stages"][st41]["reg"] and "запасе №1" in texts(c))
+c = tap(2, f"sm:{st41}"); check("stage menu: waiting list and expand button", f"sa:{st41}:grow" in btns(c) and "в запасе 1" in texts(c))
+c = tap(4016, "m:stages"); check("pilot sees his place in the waiting list", f"ul:{st41}" in btns(c))
 c = tap(4000, f"ul:{st41}")
-check("slot opened: organizers told", any(q.get("chat_id") == 2 and "освободилось место" in (q.get("text") or "") for m, q in c))
-c = tap(2, f"ap:{st41}:4016:ok")
-check("free slot taken from reserve", 4016 in S()["stages"][st41]["reg"] and not S()["stages"][st41]["pend"]
+check("slot opened: first in the waiting list moves up", 4016 in S()["stages"][st41]["reg"] and not S()["stages"][st41]["wait"]
+      and any(q.get("chat_id") == 4016 and "ты в сетке" in (q.get("text") or "") for m, q in c)
+      and any(q.get("chat_id") == 2 and "место занял" in (q.get("text") or "") for m, q in c)
       and not any("набран!" in (q.get("text") or "") for m, q in c))
 for u_ in range(4017, 4032):
     tap(u_, f"rg:{st41}")
 c = tap(4032, f"rg:{st41}")
-check("organizers told when reserve covers top-32", any("заявок хватает на топ-32" in (q.get("text") or "") for m, q in c))
+check("organizers told when enough for top-32", any("желающих хватает на топ-32" in (q.get("text") or "") for m, q in c))
 c = tap(4033, f"rg:{st41}")
-check("no repeat of that message", not any("заявок хватает" in (q.get("text") or "") for m, q in c) and len(S()["stages"][st41]["pend"]) == 17)
+check("no repeat of that message", not any("желающих хватает" in (q.get("text") or "") for m, q in c) and len(S()["stages"][st41]["pend"]) == 17)
 bot.load_state(); d41 = [x for x in bot.public_data()["stages"] if x["id"] == st41][0]
-check("app data: reserve count and next size", d41["grow"] == 32 and d41["pend_n"] == 17)
+check("app data: reserve count and next size", d41["grow"] == 32 and d41["pend_n"] == 17 and d41["wait"] == [])
 tap(2, f"ap:{st41}:4033:no")
+tap(2, f"ap:{st41}:4017:ok")
 c = tap(2, f"sa:{st41}:grow")
-check("expansion asks first", f"sa:{st41}:growok" in btns(c) and "до топ-32" in texts(c) and S()["stages"][st41]["size"] == 16)
+check("expansion asks first, waiting list goes first", f"sa:{st41}:growok" in btns(c) and "до топ-32" in texts(c)
+      and "Из запаса по очереди (1)" in texts(c) and S()["stages"][st41]["size"] == 16)
 c = tap(2, f"sa:{st41}:growok"); s41 = S()["stages"][st41]
 check("expanded to top-32, whole reserve accepted", s41["size"] == 32 and len(s41["reg"]) == 32 and not s41["pend"]
       and any(q.get("chat_id") == 4017 and "расширили до топ-32" in (q.get("text") or "") for m, q in c)
@@ -1792,7 +1806,11 @@ check("bracket built: leftover reserve told and cleared", S()["stages"][st41]["s
 tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:size"); tap(2, "sd:size"); tap(2, "sd:ok"); st42 = max(S()["stages"], key=int)
 tap(2, f"sa:{st42}:open")
 bot.load_state(); bot.S["stages"][st42]["reg"] = list(range(4000, 4016)); bot.save_state()
-c = tap(4016, f"rg:{st42}"); check("no reserve without approval: still no places", "Мест больше нет" in texts(c) and not S()["stages"][st42]["pend"])
+c = tap(4016, f"rg:{st42}"); check("without approval: straight into the waiting list", S()["stages"][st42]["wait"] == [4016]
+                                    and not S()["stages"][st42]["pend"] and "запасе №1" in texts(c))
+bot.load_state(); d42 = [x for x in bot.public_data()["stages"] if x["id"] == st42][0]
+check("app data: waiting list in order", [p["nick"] for p in d42["wait"]] == ["Res4016"])
+c = tap(4016, f"ul:{st42}"); check("leaving the waiting list", not S()["stages"][st42]["wait"] and "вышел из запаса" in texts(c))
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)
