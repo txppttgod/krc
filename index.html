@@ -878,8 +878,11 @@ function regBlock(st) {
   if (st.state !== 'reg') return '';
   const my = (ME.reg || {})[st.id];
   if (my === 'in') return '<div class="note" style="margin-top:10px">✓ Ты записан на этот этап</div>';
-  if (my === 'pend') return '<div class="note" style="margin-top:10px">Заявка у организаторов — бот напишет, когда её рассмотрят</div>';
+  const need = st.grow ? Math.max(0, st.grow - st.reg.length - (st.pend_n || 0)) : 0;
+  const res = st.grow ? `В резерве ${st.pend_n || 0} · ` + (need ? `до топ-${st.grow} не хватает ${need}` : `хватает на топ-${st.grow}`) : '';
+  if (my === 'pend') return `<div class="note" style="margin-top:10px">${st.grow ? `Ты в резерве на топ-${st.grow}: если сетку расширят, бот напишет. ${res}` : 'Заявка у организаторов — бот напишет, когда её рассмотрят'}</div>`;
   if (st.closed) return '<div class="note" style="margin-top:10px">Регистрация закрыта — скоро сетка</div>';
+  if (st.grow) return link('Подать заявку в резерв', 'rg_' + st.id) + `<div class="note" style="margin-top:6px">Топ-${st.size} набран. Наберётся ещё ${st.grow - st.size} — поедем топ-${st.grow}. ${res}</div>`;
   return link(st.appr ? 'Подать заявку на этап' : 'Записаться на этап', 'rg_' + st.id) + '<div class="note" style="margin-top:6px">Соло или в составе клуба — одна кнопка для всех</div>';
 }
 const link = (text, arg, cls = 'btn') => `<a class="${cls}" href="#" onclick="openTg('${tme(arg)}');return false">${text}</a>`;

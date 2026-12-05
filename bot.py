@@ -1248,7 +1248,16 @@ def reg_post_text(st):
     # пост об открытой регистрации в чате (бот поправит его, если поменяются трасса или дата)
     return (f"🏁 Открыта регистрация: {st['title']}" + (f" · {st['date']}" if st.get("date") and not st.get("start") else "")
             + trk_line(st) + (f"\n📅 Старт: {fmt_start(st['start'])}" if st.get("start") else "")
-            + f"\nТоп-{st['size']}, {'с квалификацией' if st['qual'] else 'без квалификации'}. Соло или в составе клуба.")
+            + f"\nТоп-{st['size']}, {'с квалификацией' if st['qual'] else 'без квалификации'}. Соло или в составе клуба."
+            + (f"\n🔥 Топ-{st['size']} набран — заявки принимаем в резерв: наберётся ещё {next_size(st) - st['size']}, "
+               f"поедем топ-{next_size(st)}." if reserve_open(st) else ""))
+
+
+def refresh_reg_post(st):
+    # правим закреплённый пост регистрации в чате, если он есть
+    ch = S.get("channel")
+    if ch and st.get("chmid") and not st.get("test"):
+        edit(ch["id"], st["chmid"], reg_post_text(st), kb(links(st["id"])))
 
 
 def track_changed(uid, st, old):
@@ -1386,7 +1395,9 @@ def readiness(st):
         rows.append(("✅" if st["tz"].get("q") else "❌") + " ТЗ квалификации")
     n = len(st["reg"])
     rows.append(("✅" if n >= 2 else "❌") + f" Записано пилотов: {n}" + (f" (в сетку войдут {st['size']})" if n > st["size"] and not st["qual"] else ""))
-    if st.get("pend"):
+    if reserve_open(st):
+        rows.append(f"🔥 Топ-{st['size']} набран: {reserve_text(st)}")
+    elif st.get("pend"):
         rows.append(f"⚠️ Заявок ждут решения: {len(st['pend'])}")
     if st.get("start"):
         left = st["start"] - time.time()
@@ -2449,6 +2460,9 @@ def start_bracket(st, seeds, who=None):
     out = [u for u in st["reg"] if u not in st["seeds"]]
     for u in out:
         send(u, f"{sname(st)}: в сетку топ-{st['size']} ты не прошёл. Спасибо за участие!")
+    for u in st.get("pend", []):  # заявки, которые так и не приняли (резерв без расширения)
+        send(u, f"📝 {sname(st)}: сетка собрана, твоя заявка не прошла. Спасибо — ждём на следующем этапе!")
+    st["pend"] = []
     log(who, f"{st['title']}: построена сетка на {len(st['seeds'])}")
     if not st.get("test"):
         post_channel(f"🏎 {sname(st)}: сетка готова — {len(st['seeds'])} пилотов. Пары уже едут!", links())
@@ -2504,6 +2518,7 @@ def public_data():
                        "size": st["size"], "de": st["de"], "qual": st["qual"], "jn": st["jn"], "dl": st.get("dl", 0),
                        "pw": st.get("pw", 0), "season": st.get("season", 1), "test": st.get("test", False),
                        "appr": st.get("appr", False), "closed": bool(st.get("closed")),
+                       "pend_n": len(st.get("pend", [])), "grow": next_size(st) if reserve_open(st) else 0,
                        "days": [{"top": x["top"], "start": x.get("start"), "open": st["state"] == "run" and i + 1 <= st.get("dayn", 0)}
                                 for i, x in enumerate(st.get("days") or [])], "dayn": st.get("dayn", 0),
                        "start": st.get("start"), "ci": len(st.get("ci", [])), "cls": st.get("cls", "proam"), "w": list(cls_of(st)), "sched": st.get("sched", ""),
@@ -2594,10 +2609,11 @@ def reg_button(uid, st, short=False):
     if uid in st["reg"]:
         return b("🚪 Выйти" + t, f"ul:{st['id']}")
     if uid in st.get("pend", []):
-        return b("⏳ Заявка у организаторов — отозвать" + t, f"ul:{st['id']}")
+        return b(("⏳ В резерве — отозвать" if reserve_open(st) else "⏳ Заявка у организаторов — отозвать") + t, f"ul:{st['id']}")
     if st.get("closed"):
         return None
-    return b(("✋ Подать заявку" if st.get("appr") else "✋ Участвую") + t, f"rg:{st['id']}")
+    return b(("✋ Заявка в резерв" if reserve_open(st) else "✋ Подать заявку" if st.get("appr") else "✋ Участвую") + t,
+             f"rg:{st['id']}")
 
 
 def home(uid, chat=None, mid=None):
@@ -2665,6 +2681,37 @@ def club_pick(uid, sid, mid=None):
     return edit(uid, mid, text, kb(rows)) if mid else send(uid, text, kb(rows))
 
 
+NO_PLACES = "Мест больше нет."
+
+
+def next_size(st):
+    # следующий размер сетки, до которого можно расшириться (None — уже максимум)
+    return next((x for x in SIZES if x > st["size"]), None)
+
+
+def reserve_open(st):
+    # сетка набрана, но заявки ещё принимаем — в резерв на расширение
+    # (только этапы без квалификации и с заявками на одобрение организатора)
+    return bool(st.get("appr") and not st["qual"] and st["state"] == "reg" and len(st["reg"]) >= st["size"]
+                and next_size(st))
+
+
+def reserve_text(st):
+    # «в резерве 5 · до топ-32 не хватает 11»
+    nx, n = next_size(st), len(st.get("pend", []))
+    need = max(0, nx - len(st["reg"]) - n)
+    return f"в резерве {n} · " + (f"до топ-{nx} не хватает {need}" if need else f"хватает на топ-{nx}")
+
+
+def reserve_check(st):
+    # заявок набралось на следующий размер сетки — один раз зовём организаторов расширить
+    nx = next_size(st)
+    if nx and len(st["reg"]) + len(st.get("pend", [])) >= nx and st.get("grow_ping") != nx:
+        st["grow_ping"] = nx
+        orgs_dm(f"🔥 {sname(st)}: заявок хватает на топ-{nx} — записано {len(st['reg'])}, в резерве {len(st['pend'])}. Расширить сетку?",
+                kb([[b(f"⤴️ Расширить до топ-{nx}", f"sa:{st['id']}:grow")], [b("📝 Заявки", f"sa:{st['id']}:pend")]]))
+
+
 def register(uid, sid, quiet=False):
     st = S["stages"].get(sid)
     if not pilot(uid):
@@ -2679,16 +2726,31 @@ def register(uid, sid, quiet=False):
     if c and len(club_on_stage(st, c["id"], uid)) >= CLUB_MAX:
         return (f"От клуба {c['name']} на {sname(st)} уже записано {CLUB_MAX} пилотов — это максимум для клуба на этапе. "
                 "Место освободится, если кто-то из них выйдет.")
-    if len(st["reg"]) >= (REG_MAX if st["qual"] else st["size"]):
-        return "Мест больше нет."
+    full = len(st["reg"]) >= (REG_MAX if st["qual"] else st["size"])
+    if full and not (reserve_open(st) and quiet != "approved"):
+        return NO_PLACES
     if st.get("appr") and not quiet == "approved":
         if uid in st["pend"]:
-            return "Заявка уже у организаторов."
+            return "Заявка уже у организаторов." + (f" Ты в резерве на топ-{next_size(st)}." if full else "")
         st["pend"].append(uid)
-        orgs_dm(f"📝 Заявка на {sname(st)}: {mention(uid)}" + (f" · клуб {club_of(uid)['name']}" if club_of(uid) else " · соло"),
+        who = mention(uid) + (f" · клуб {club_of(uid)['name']}" if club_of(uid) else " · соло")
+        if full:  # сетка набрана — заявка уходит в резерв на расширение
+            nx = next_size(st)
+            orgs_dm(f"📝 Заявка в резерв на {sname(st)}: {who}\nТоп-{st['size']} набран, {reserve_text(st)}.",
+                    kb([[b(f"⤴️ Расширить до топ-{nx}", f"sa:{st['id']}:grow"), b("❌ Отклонить", f"ap:{st['id']}:{uid}:no")]]))
+            reserve_check(st)
+            return (f"📝 Топ-{st['size']} уже набран — заявка в резерве. Если заявок наберётся на топ-{nx}, организатор может "
+                    f"расширить сетку — бот напишет. Сейчас {reserve_text(st)}.")
+        orgs_dm(f"📝 Заявка на {sname(st)}: {who}",
                 kb([[b("✅ Принять", f"ap:{st['id']}:{uid}:ok"), b("❌ Отклонить", f"ap:{st['id']}:{uid}:no")]]))
         return "📝 Заявка отправлена организаторам — бот напишет, когда её рассмотрят."
     st["reg"].append(uid)
+    if reserve_open(st) and st.get("full_post") != st["size"] and not st.get("test"):  # сетка набрана — зовём в резерв
+        st["full_post"] = st["size"]
+        nx = next_size(st)
+        post_channel(f"🔥 {sname(st)}: топ-{st['size']} набран! Заявки ещё принимаем — в резерв: "
+                     f"наберётся ещё {nx - st['size']}, поедем топ-{nx}.", links(st["id"]))
+        refresh_reg_post(st)
     if not quiet:
         for k in ("q", "b"):
             if st["tz"].get(k):
@@ -2890,6 +2952,8 @@ def stage_menu(uid, st):
         rows.append([b(f"👥 Участники ({len(st['reg'])})", f"sa:{sid}:list"),
                      b("🔓 Открыть регистрацию снова", f"sa:{sid}:reopen") if st.get("closed") else
                      b("🔒 Закрыть регистрацию", f"sa:{sid}:close")])
+        if reserve_open(st):
+            rows.append([b(f"⤴️ Расширить до топ-{next_size(st)} · резерв {len(st.get('pend', []))}", f"sa:{sid}:grow")])
         rows.append([b("⏱ Начать квалификацию", f"sa:{sid}:qual")] if st["qual"] else
                     [b("🏗 Сетка по очкам сезона", f"sa:{sid}:bp"), b("🎲 Сетка жребием", f"sa:{sid}:br")])
     if s == "qual":
@@ -3613,7 +3677,13 @@ def handle_cb(cq):
             st["pend"].remove(uid)
             return answer(cq, "Заявка отозвана.", True)
         if st and st["state"] == "reg" and uid in st["reg"]:
+            was_full = reserve_open(st)
             st["reg"].remove(uid)
+            if was_full and st.get("pend"):  # из набранной сетки вышли — можно взять кого-то из резерва
+                orgs_dm(f"🔓 {sname(st)}: {nick(uid)} выписался — освободилось место. В резерве {len(st['pend'])}: "
+                        "можно принять кого-то из заявок.", kb([[b("📝 Заявки", f"sa:{st['id']}:pend")]]))
+            if was_full:
+                refresh_reg_post(st)
             return answer(cq, "Ты выписан с этапа.", True)
         return answer(cq, "Выписаться уже нельзя.", True)
     if k == "rgc":
@@ -4067,15 +4137,21 @@ def org_cb(cq, uid, p):
         x = int(p[2])
         if not st or x not in st.get("pend", []):
             return answer(cq, "Заявка уже рассмотрена.", True)
-        st["pend"].remove(x)
         if p[3] == "ok":
             res = register(x, st["id"], quiet="approved")
+            if res == NO_PLACES and st["state"] == "reg":  # сетка набрана — заявка остаётся в резерве
+                nx = None if st["qual"] else next_size(st)
+                return answer(cq, f"Мест нет: топ-{st['size']} набран. Заявка осталась в резерве — "
+                                  + (f"расширь сетку до топ-{nx} (⤴️ в меню этапа) " if nx else "")
+                                  + "или дождись, когда кто-то выйдет.", True)
+            st["pend"].remove(x)
             send(x, ("✅ Заявка принята! " if res.startswith("✅") else "") + res)
             if res.startswith("✅"):
                 for kind in ("q", "b"):
                     if st["tz"].get(kind):
                         send_tz(x, st, kind)
             return answer(cq, res, True)
+        st["pend"].remove(x)
         send(x, f"❌ Заявку на {sname(st)} отклонили.")
         return answer(cq, "Отклонено", True)
     if k == "bn":
@@ -4449,10 +4525,54 @@ def stage_action(cq, uid, st, act, extra):
         log(uid, f"{st['title']}: регистрация открыта снова")
         answer(cq, "Регистрация снова открыта")
         return stage_menu(uid, st)
+    if act in ("grow", "growok") and s == "reg":
+        nx = next_size(st)
+        if not nx or st["qual"]:
+            return answer(cq, "Расширять некуда." if not nx else "С квалификацией сетку собирают по её итогам.", True)
+        pend = st.get("pend", [])
+        take = pend[:max(0, nx - len(st["reg"]))]
+        if act == "grow":
+            answer(cq)
+            return send(uid, f"⤴️ Расширить {sname(st)} до топ-{nx}?\n\nЗаписано: {len(st['reg'])}. В резерве: {len(pend)}."
+                             + (f"\nПримем по порядку заявок ({len(take)}):\n" + "\n".join(f"{i + 1}. {nick(x)}" for i, x in enumerate(take))
+                                if take else "")
+                             + (f"\nОстальные {len(pend) - len(take)} останутся в резерве." if len(pend) > len(take) else "")
+                             + ("\n\nКого не хочешь брать — сначала отклони в «📝 Заявки»." if take else "")
+                             + (f"\nПилотов будет меньше {nx} — часть пар пройдёт без соперника." if len(st["reg"]) + len(take) < nx else ""),
+                        kb([[b(f"⤴️ Да, топ-{nx}", f"sa:{st['id']}:growok"), b("✖️ Нет", f"sm:{st['id']}")],
+                            [b("📝 Заявки", f"sa:{st['id']}:pend")]]))
+        st["size"], st["full_post"] = nx, nx  # отдельный пост «топ набран» не нужен — про расширение напишем сами
+        took, stuck = [], []
+        for x in list(pend):
+            res = register(x, st["id"], quiet="approved")
+            if res == NO_PLACES:
+                break  # места кончились — остальные ждут в резерве
+            if not res.startswith("✅"):
+                stuck.append(x)  # лимит клуба и т. п. — заявка остаётся, решит организатор
+                continue
+            st["pend"].remove(x)
+            took.append(x)
+            send(x, f"⤴️ Сетку расширили до топ-{nx} — заявка принята! {res}")
+            for kind in ("q", "b"):
+                if st["tz"].get(kind):
+                    send_tz(x, st, kind)
+        log(uid, f"{st['title']}: сетка расширена до топ-{nx}, из резерва принято {len(took)}")
+        if not st.get("test"):
+            post_channel(f"⤴️ {sname(st)}: сетку расширили до топ-{nx}!" + (f" Из резерва приняли {len(took)}." if took else "")
+                         + (f" Топ-{nx} набран — заявки в резерв на топ-{next_size(st)} принимаем." if reserve_open(st) else
+                            f" Свободно мест: {nx - len(st['reg'])}."), links(st["id"]))
+            refresh_reg_post(st)
+        answer(cq, f"Сетка — топ-{nx}. Из резерва приняли: {len(took)}" + (f", не прошли по лимиту клуба и т. п.: {len(stuck)}" if stuck else ""), True)
+        return stage_menu(uid, st)
     if act == "pend":
         answer(cq)
         rows = [[b(f"✅ {nick(x)}", f"ap:{st['id']}:{x}:ok"), b("❌", f"ap:{st['id']}:{x}:no")] for x in st.get("pend", [])[:30]]
-        return send(uid, f"📝 Заявки · {st['title']}: {len(st.get('pend', []))}", kb(rows + [[b("⬅️ К этапу", f"sm:{st['id']}")]]))
+        if reserve_open(st):
+            rows.append([b(f"⤴️ Расширить до топ-{next_size(st)}", f"sa:{st['id']}:grow")])
+        return send(uid, f"📝 Заявки · {st['title']}: {len(st.get('pend', []))}"
+                    + (f"\nТоп-{st['size']} набран — это резерв на расширение: {reserve_text(st)}. Принять можно, "
+                       "когда освободится место или после расширения." if reserve_open(st) else ""),
+                    kb(rows + [[b("⬅️ К этапу", f"sm:{st['id']}")]]))
     if act == "sched":
         user(uid)["aw"] = f"sched:{st['id']}"
         answer(cq)
