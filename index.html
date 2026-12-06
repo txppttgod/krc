@@ -912,7 +912,7 @@ function useData(d) {
   lsSet('krc_cache', JSON.stringify(d));
   if (d.snap) lsSet('krc_snap', d.snap);
   render();
-  if (!entered) { entered = true; enter(cur); if (Q.get('club') && D.clubs.some(c => String(c.id) === Q.get('club'))) openClub(Q.get('club')); }
+  if (!entered) { entered = true; enter(cur); if (Q.get('club') && D.clubs.some(c => String(c.id) === Q.get('club'))) openClub(Q.get('club')); if (Q.get('reg')) openReg(Q.get('reg')); }
   return true;
 }
 async function load() {
@@ -1829,13 +1829,25 @@ function imgRetry(img) {
   const n = +(img.dataset.n || 0) + 1;
   img.dataset.n = n;
   if (n <= 6) { setTimeout(() => { img.src = img.src.split('?')[0] + '?r=' + n; }, 4000); return; }
-  img.closest('a').outerHTML = '<div class="card note">Картинка не загрузилась — бот просыпается. <a href="#" onclick="renderRules();return false" style="color:var(--accent)">Обновить</a></div>';
+  img.closest('a').outerHTML = '<div class="card note">Картинка не загрузилась — бот просыпается. <a href="#" onclick="renderRules(true);return false" style="color:var(--accent)">Обновить</a></div>';
 }
 // Поиск по регламенту: открывает нужные разделы и подсвечивает слово
 // латиница и кириллица выглядят одинаково (OMT / ОМТ) — сравниваем без разницы
 const LOOK = { a: 'а', b: 'в', c: 'с', e: 'е', h: 'н', k: 'к', m: 'м', o: 'о', p: 'р', t: 'т', x: 'х', y: 'у', ё: 'е' };
 const norm = t => t.toLowerCase().replace(/[abcehkmoptxyё]/g, ch => LOOK[ch]);
+let rulesHTML = '', regQ = '';  // регламент не перерисовываем без изменений; regQ — что сейчас ищут
+function openReg(q) {
+  // ссылка ?reg=6.2.30 открывает регламент сразу на пункте — её удобно переслать сопернику
+  show('rules');
+  const inp = document.querySelector('#rules .regsearch');
+  if (!inp) return;
+  inp.value = q;
+  regSearch(q);
+  const mk = document.querySelector('#reglist mark');
+  if (mk) setTimeout(() => mk.scrollIntoView({ block: 'center' }), 60);
+}
 function regSearch(q) {
+  regQ = q;
   q = norm(q.trim());
   let n = 0;
   document.querySelectorAll('#reglist details.reg').forEach(d => {
@@ -1889,13 +1901,13 @@ function carCalc() {
   const [cls, txt] = carCheck(w, f, r);
   el.className = 'cres ' + cls; el.textContent = txt;
 }
-function renderRules() {
+function renderRules(force) {
   const r = D.content.rules || {};
   // Колёсный регламент: свежая картинка из бота, иначе — из PDF регламента
   const carK = ((D.content.car || {}).photos || [])[0];
   const car = carK ? `${BOT_URL}/img/${encodeURIComponent(carK)}` : 'reg/car.jpg';
   const reg = typeof REGLAMENT === 'undefined' ? [] : REGLAMENT;
-  document.getElementById('rules').innerHTML = `<h2>Регламент</h2>
+  const html = `<h2>Регламент</h2>
     <h3>Регламент авто</h3>
     <a class="regcar" href="${car}" target="_blank" rel="noopener"><img alt="Колёсный регламент: ширина, диаметр и профиль шин по весу машины" src="${car}" onerror="imgRetry(this)"></a>
     <p class="note">Максимальные параметры колёс обеих осей по весу машины. Меньше — можно, больше — нельзя. Нажми на картинку, чтобы открыть крупно.</p>
@@ -1909,16 +1921,23 @@ function renderRules() {
     ${r.text || (r.photos || []).length ? `<div class="card">${r.text ? `<div class="text">${esc(r.text)}</div>` : ''}
     <div class="photos">${(r.photos || []).map(k => `<img loading="lazy" alt="" src="${BOT_URL}/img/${encodeURIComponent(k)}">`).join('')}</div></div>` : ''}
     ${reg.length ? `<h3>${REGLAMENT_TITLE}</h3>
-      <input class="regsearch" type="search" placeholder="Поиск: OMT, контакт, угол…" oninput="regSearch(this.value)">
+      <input class="regsearch" type="search" placeholder="Поиск: OMT, перезаезд, контакт…" oninput="regSearch(this.value)">
       <div id="regfound" class="note"></div>
       <div id="reglist">${reg.map((x, i) => `<details class="reg" data-i="${i}"><summary>${x.t}</summary><div class="regbody">${x.h}</div></details>`).join('')}</div>` : ''}
     <h3>Как устроен чемпионат</h3><div class="card text">• Пилот регистрируется в боте соло или в составе клуба. В клубе может быть сколько угодно пилотов, но на один этап от клуба — не больше ${D.club_max}, и в клубный зачёт с этапа идут не больше ${D.club_max} лучших результатов.
 • Квалификация (если есть) — видео соло-заезда по ТЗ, судьи проверяют счёт.
 • Парные заезды — два видео: ведёт один, потом другой. Сдаёт любой из пары.
 • Судьи (1 или 3) решают: победа или OMT — перезаезд. При трёх судьях решают двое из трёх. Все судьи равны, голоса публичные.
+• Перезаезд — только OMT по решению судей (п. 6.2.29). Ноль у одного пилота — перезаезда нет, побеждает соперник. Неофициальный перезаезд (по договорённости пилотов, без судей) запрещён: кто его дал, дисквалифицируется с этапа (п. 6.2.30).
 • На этапе может быть время на заезд и окно для протеста — их выбирает организатор. Протест пересматривают те же судьи.
 • Сетка топ-16/32/64, по выбору с лузер-сеткой, заезд за 3-е место есть всегда.
 • Очки за место на этапе: ${D.points.map(([mx, pt], i) => (i && D.points[i - 1][0] + 1 < mx ? (D.points[i - 1][0] + 1) + '–' : '') + mx + ' — ' + pt).join(' · ')}.</div>`;
+  // данные обновляются каждые 30 с — то же самое не перерисовываем, иначе сбросятся поиск и проверка машины
+  if (html === rulesHTML && !force) return;
+  rulesHTML = html;
+  document.getElementById('rules').innerHTML = html;
+  const inp = document.querySelector('#rules .regsearch');
+  if (regQ && inp) { inp.value = regQ; regSearch(regQ); }
 }
 
 show('home');

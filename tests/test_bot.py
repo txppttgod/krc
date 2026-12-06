@@ -2130,6 +2130,26 @@ check("club sign-up: members asked for the car; the captain without «captain si
       and any(q.get("chat_id") == 4033 and "Капитан клуба записал тебя" in (q.get("text") or "") for m_, q in calls)
       and any(q.get("chat_id") == 4032 and "на какой машине поедешь" in (q.get("text") or "") and "Капитан" not in (q.get("text") or "")
               for m_, q in calls), calls[-3:])
+# ---------- неофициальный перезаезд (по договорённости пилотов) — дисквалификация ----------
+check("help: no reruns by agreement", "неофициальный перезаезд" in bot.HELP and "6.2.30" in bot.HELP)
+bot.load_state(); s47_ = bot.S["stages"][st47]; mo_ = next(m for m in s47_["matches"] if m["pa"] and m["pb"])
+calls.clear(); bot.notify_open(s47_, mo_)
+pm_ = [q for m_, q in calls if q.get("chat_id") == mo_["pa"] and "Твоя пара" in (q.get("text") or "")]
+check("pair message: reruns only by the judges, an unofficial rerun means disqualification, link to the rule",
+      pm_ and "неофициальный" in pm_[0]["text"] and "6.2.30" in pm_[0]["text"]
+      and "https://example.com/app?reg=6.2.30" in str(pm_[0].get("reply_markup")), pm_)
+du_ = next((x for x in bot.S["duels"].values() if x.get("duel") and x["matches"] and x["matches"][0]["pa"] and x["matches"][0]["pb"]), None)
+check("there is a rating duel to check", du_ is not None)
+if du_:
+    calls.clear(); bot.notify_open(du_, du_["matches"][0])
+    check("rating duels: no stage rule in the pair message", calls and not any("6.2.30" in (q.get("text") or "") for m_, q in calls), calls[:2])
+c = tap(2, f"sa:{st47}:dsq:4033")
+check("disqualification: ready-made reason «unofficial rerun»", f"sa:{st47}:dsqp:4033" in btns(c), texts(c))
+c = tap(2, f"sa:{st47}:dsqp:4033"); s47 = S()["stages"][st47]
+check("unofficial rerun disqualification: reason with the rule, pilot told, organizer input closed",
+      "неофициальный перезаезд" in s47["dsq"].get("4033", "") and "6.2.30" in s47["dsq"]["4033"]
+      and any("6.2.30" in (p.get("text") or "") for p in to(c, 4033)) and not S()["users"]["2"].get("aw"), texts(c))
+c = tap(2, f"sa:{st47}:dsqp:4033"); check("second tap is safe", "уже дисквалифицирован" in str(c), str(c)[:300])
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)
