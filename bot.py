@@ -1779,8 +1779,16 @@ def judge_reason(cq, sid, mid, ti, code):
     edit(j, (cq.get("message") or {}).get("message_id"), f"📝 {m['name']}: причина записана — {REASONS[code]}.")
     ch = S.get("channel")
     if t.get("cmid") and ch and t["res"] in ("a", "b", "omt"):  # дописываем причину в уже опубликованный пост
-        edit(ch["id"], t["cmid"], judge_post_text(st, m, t))
+        rows = runs_rows(st, m)
+        edit(ch["id"], t["cmid"], judge_post_text(st, m, t), kb(rows) if rows else None)
     return answer(cq, "Записал")
+
+
+def runs_rows(st, m):
+    # кнопка под постом в «Судейском решении»: бот пришлёт видео этой пары с решением и голосами судей
+    if not BOT_USERNAME or not any(t["res"] in ("a", "b", "omt") for t in m["tries"]):
+        return None
+    return [[url_btn("▶️ Видео заездов", f"https://t.me/{BOT_USERNAME}?start=w_{st['id']}_{m['id']}")]]
 
 
 def judge_post_text(st, m, t):
@@ -1843,7 +1851,7 @@ def judge_vote(cq, sid, mid, ti, c):
     t["res"] = res
     votes_txt = "\n".join(f"• {nick(int(x))}: {choice_name(m, v)}" for x, v in t["votes"].items())
     if not st.get("test") and not st.get("duel"):
-        t["cmid"] = post_channel(judge_post_text(st, m, t), kind="judge")
+        t["cmid"] = post_channel(judge_post_text(st, m, t), runs_rows(st, m), kind="judge")
     for jj, mmid in t["jm"].items():
         edit(int(jj), mmid, vote_text(st, m, int(ti)) + f"\n\nРешение: {choice_name(m, res)}\n{votes_txt}")
     if res == "omt":
@@ -2023,7 +2031,7 @@ def protest_vote(cq, sid, mid, c):
     txt = "\n".join(f"• {nick(int(x))}: {'OMT' if v == 'omt' else 'оставить'}" for x, v in pr["votes"].items())
     if not st.get("test"):
         post_channel(f"📣 {sname(st)} · {m['name']}\nПротест {nick(pr.get('by')) if pr.get('by') else ''} "
-                     + ("принят — перезаезд" if res == "omt" else "отклонён — решение остаётся") + f"\n{txt}", kind="judge")
+                     + ("принят — перезаезд" if res == "omt" else "отклонён — решение остаётся") + f"\n{txt}", runs_rows(st, m), kind="judge")
     for jj, mmid in pr["jm"].items():
         edit(int(jj), mmid, f"📣 Протест · {m['name']}: {'принят — OMT' if res == 'omt' else 'отклонён'}\n{txt}")
     if res == "keep":

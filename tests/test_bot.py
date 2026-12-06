@@ -1630,11 +1630,20 @@ VN[0] += 1; dm(m33["pa"], video={"file_id": f"tv{VN[0]}", "file_unique_id": f"TV
 calls.clear(); tap(11, f"jv:{st33}:{m33['id']}:1:a")
 check("pair decision to «Судейское решение»", any(q.get("message_thread_id") == 6 and "Побеждает" in q.get("text", "") and "•" in q.get("text", "")
                                                 for m, q in calls))
+W33 = f"https://t.me/krc_bot?start=w_{st33}_{m33['id']}"
+check("judge post has the pair videos button", any(q.get("message_thread_id") == 6 and "Побеждает" in q.get("text", "")
+                                                   and W33 in str(q.get("reply_markup")) and "Видео заездов" in str(q.get("reply_markup"))
+                                                   for m, q in calls))
 t33 = bot.mget(S()["stages"][st33], m33["id"])["tries"][1]
 check("judge post remembered", t33.get("cmid"))
 calls.clear(); tap(11, f"jw:{st33}:{m33['id']}:1:angle")
 check("reason added to the judge post", any(m == "editMessageText" and q.get("chat_id") == -100321 and q.get("message_id") == t33["cmid"]
                                              and "— угол и стиль" in q.get("text", "") and "Побеждает" in q.get("text", "") for m, q in calls))
+check("videos button kept when a reason is added", any(m == "editMessageText" and q.get("message_id") == t33["cmid"]
+                                                       and W33 in str(q.get("reply_markup")) for m, q in calls))
+c = dm(150, f"/start w_{st33}_{m33['id']}")
+check("the button opens the pair videos", sum(m == "sendMediaGroup" and q.get("chat_id") == 150 for m, q in c) >= 1
+      and "Решение:" in texts(c), texts(c))
 s33_ = S()["stages"][st33]; mm33 = bot.mget(s33_, m33["id"])
 tx_ = bot.judge_post_text(s33_, mm33, {"votes": {"11": "a", "12": "a"}, "why": {"11": "line"}, "res": "a"})
 check("reason given before the decision is in the post", "— траектория" in tx_ and tx_.count(" — ") == 1)
