@@ -1392,6 +1392,14 @@ def readiness(st):
     rows = [("✅" if js >= st["jn"] else "❌") + f" Судьи: {js} из {st['jn']}",
             ("✅" if st["tz"].get("b") else "❌") + " ТЗ парных заездов"]
     rows.insert(0, f"✅ Трасса: {st['track']}" if st.get("track") else "❌ Трасса не указана (⚙️ Настройки → 🛣 Трасса)")
+    both = [j for j in st["judges"] if ride_status(st, j) and not solo_of(st, (j,))]
+    if both:  # судить и ехать на одном этапе нельзя
+        rows.insert(2, "❌ Судья едет пилотом: " + ", ".join(nick(j) for j in both)
+                    + " — убери из судей или из участников, либо сделай исключение (👨‍⚖️ Судьи → 🔓, только организатор-судья)")
+    exc = [j for j in st["judges"] if ride_status(st, j) and solo_of(st, (j,))]
+    if exc:  # исключение: судит и едет, его пары судит соло организатор-судья
+        rows.insert(2, "👤 Исключение: " + "; ".join(f"{nick(j)} судит и едет — его пары судит соло {nick(solo_of(st, (j,)))}"
+                                                    for j in exc))
     if st["qual"]:
         rows.append(("✅" if st["tz"].get("q") else "❌") + " ТЗ квалификации")
     n = len(st["reg"])
@@ -1476,7 +1484,7 @@ def notify_open(st, m):
 def qual_submit(uid, st, file_id, score):
     run = {"f": file_id, "score": score, "st": "wait", "t": int(time.time()), "jm": {}}
     st["qruns"][str(uid)] = run
-    judges = [j for j in st["judges"] if j != uid]
+    judges = qual_judges(st, uid)
     if not judges:
         orgs_dm(f"⚠️ {sname(st)}: {nick(uid)} сдал квалификацию, а судей нет. Назначь судей в меню этапа.")
     for j in judges:
@@ -1501,6 +1509,8 @@ def qual_judge(cq, sid, uid, act):
     run = st["qruns"].get(str(uid)) if st else None
     if not st or j not in st["judges"] or j == uid:
         return answer(cq, "Ты не судья этого этапа.", True)
+    if j not in qual_judges(st, uid):
+        return answer(cq, f"Квалификацию {nick(uid)} проверяет соло {nick(qual_judges(st, uid)[0])}.", True)
     if not run or run["st"] != "wait" or st["state"] != "qual":
         return answer(cq, "Эта квалификация уже проверена.", True)
     if act == "ok":
@@ -1610,8 +1620,23 @@ def upload_cb(cq, act, arg):
         return answer(cq, "Отправлено")
 
 
+def solo_of(st, uids):
+    # исключение: судья этапа едет на нём пилотом — его заезды судит соло организатор-судья, который это разрешил
+    for x in uids:
+        o = (st.get("solo") or {}).get(str(x))
+        if o and o in st.get("judges", []) and o not in uids and is_org(o):
+            return o
+    return None
+
+
 def eligible(st, m):
-    return [j for j in st["judges"] if j not in (m["pa"], m["pb"])]
+    o = solo_of(st, (m["pa"], m["pb"]))
+    return [o] if o else [j for j in st["judges"] if j not in (m["pa"], m["pb"])]
+
+
+def qual_judges(st, uid):
+    o = solo_of(st, (uid,))
+    return [o] if o else [j for j in st["judges"] if j != uid]
 
 
 def to_judges(st, m, t):
@@ -1649,7 +1674,7 @@ def judge_queue(j, sid=None):
         if j not in st["judges"] or (sid and st["id"] != sid):
             continue
         if st["state"] == "qual":
-            out += [("q", st, int(u), r) for u, r in st["qruns"].items() if r["st"] == "wait" and int(u) != j]
+            out += [("q", st, int(u), r) for u, r in st["qruns"].items() if r["st"] == "wait" and j in qual_judges(st, int(u))]
         else:
             out += [("b", st, m, try_open(m)) for m in st["matches"]
                     if not m["done"] and try_open(m) and j in eligible(st, m) and str(j) not in try_open(m)["votes"]]
@@ -1725,8 +1750,10 @@ def judge_resend(j, sid=None, quiet=False):
 
 
 def vote_text(st, m, ti):
+    o = solo_of(st, (m["pa"], m["pb"]))
     return (f"⚖️ {st['title']} · {m['name']}\n{side_name(m, 'a')} vs {side_name(m, 'b')}"
-            + (f" · попытка {ti + 1} (было OMT: {m['omt']})" if m["omt"] else "") + trk_line(st) + "\n\nКто выиграл пару?")
+            + (f" · попытка {ti + 1} (было OMT: {m['omt']})" if m["omt"] else "") + trk_line(st)
+            + (f"\n👤 Соло: в паре судья этапа — пару решает один {nick(o)}" if o else "") + "\n\nКто выиграл пару?")
 
 
 def vote_kb(st, m, ti):
@@ -1767,7 +1794,8 @@ def judge_post_text(st, m, t):
         if x is t:
             break
     res = f"🔁 OMT — перезаезд (было OMT: {n})" if t["res"] == "omt" else f"🏁 Побеждает {choice_name(m, t['res'])}"
-    return f"⚖️ {sname(st)} · {m['name']}\n{side_name(m, 'a')} vs {side_name(m, 'b')}\n{res}\n{votes}"
+    solo = "\n👤 Соло: в паре судья этапа — такие пары решает один организатор-судья" if solo_of(st, (m["pa"], m["pb"])) else ""
+    return f"⚖️ {sname(st)} · {m['name']}\n{side_name(m, 'a')} vs {side_name(m, 'b')}\n{res}\n{votes}{solo}"
 
 
 def choice_name(m, c):
@@ -1794,6 +1822,8 @@ def judge_vote(cq, sid, mid, ti, c):
         return answer(cq, "Ты не судья этого этапа.", True)
     if j in (m["pa"], m["pb"]):
         return answer(cq, "Свою пару судить нельзя.", True)
+    if j not in eligible(st, m):
+        return answer(cq, f"Эту пару судит соло {nick(eligible(st, m)[0])}.", True)
     t = m["tries"][int(ti)] if int(ti) < len(m["tries"]) else None
     if not t or t["res"] is not None or m["done"]:
         return answer(cq, "По этой паре решение уже есть.", True)
@@ -1849,6 +1879,8 @@ def reject_cb(cq, sid, mid, ti, code=None):
         return answer(cq, "Ты не судья этого этапа.", True)
     if j in (m["pa"], m["pb"]):
         return answer(cq, "Свою пару судить нельзя.", True)
+    if j not in eligible(st, m):
+        return answer(cq, f"Эту пару судит соло {nick(eligible(st, m)[0])}.", True)
     t = m["tries"][int(ti)] if int(ti) < len(m["tries"]) else None
     if not t or t["res"] is not None or m["done"]:
         return answer(cq, "По этому заезду решение уже есть.", True)
@@ -2621,7 +2653,7 @@ def reg_button(uid, st, short=False):
         return b(f"🪑 Запас №{st['wait'].index(uid) + 1} — выйти" + t, f"ul:{st['id']}")
     if uid in st.get("pend", []):
         return b("⏳ Заявка у организаторов — отозвать" + t, f"ul:{st['id']}")
-    if st.get("closed"):
+    if st.get("closed") or (uid in st["judges"] and not solo_of(st, (uid,))):  # судья этапа на нём не едет, кроме исключения
         return None
     full = st["state"] == "reg" and is_full(st)
     return b(("✋ Заявка в запас" if full and st.get("appr") else "✋ Записаться в запас" if full else
@@ -2685,8 +2717,8 @@ def club_pick(uid, sid, mid=None):
         return
     sel = user(uid).setdefault("rgsel", {}).setdefault(sid, [u for u in c["members"] if u in st["reg"] or u in st.get("pend", [])])
     sel[:] = [u for u in sel if u in c["members"]]
-    rows = [[b(f"{'✅' if u in sel else '▫️'} {nick(u)}" + (" · записан" if u in st["reg"] else " · заявка" if u in st.get("pend", []) else ""),
-               f"rgs:{sid}:{u}")] for u in c["members"]]
+    rows = [[b(f"{'✅' if u in sel else '▫️'} {nick(u)}" + (" · записан" if u in st["reg"] else " · заявка" if u in st.get("pend", [])
+                                         else " · судья этапа" if u in st["judges"] and not solo_of(st, (u,)) else ""), f"rgs:{sid}:{u}")] for u in c["members"]]
     rows.append([b(f"📝 Записать выбранных ({len(sel)}/{CLUB_MAX})", f"rgs:{sid}:go")])
     text = (f"👥 {c['name']} → {sname(st)}\nОт клуба на этап — не больше {CLUB_MAX} пилотов. "
             f"Отметь, кого записать (уже записанные отмечены).")
@@ -2771,6 +2803,20 @@ def vacancy(st, gone, who=None):
         refresh_reg_post(st)
 
 
+def ride_status(st, uid):
+    # пилот ли этого этапа и в каком виде; судить этап, на котором едешь, нельзя — на других этапах сезона можно
+    for k, w in (("reg", "записан"), ("seeds", "в сетке"), ("wait", "в запасе"), ("pend", "подал заявку")):
+        if uid in st.get(k, []):
+            return w
+    return None
+
+
+def skipped_judges(res):
+    # капитан записывает клуб: судей этого этапа бот пропускает
+    n = sum(r.startswith("👨‍⚖️") for r in res)
+    return f", судьи этапа не записаны: {n}" if n else ""
+
+
 def register(uid, sid, quiet=False):
     st = S["stages"].get(sid)
     if not pilot(uid):
@@ -2779,6 +2825,9 @@ def register(uid, sid, quiet=False):
         return "Регистрация на этот этап закрыта."
     if str(uid) in S["banned"]:
         return f"Ты отстранён от чемпионата: {S['banned'][str(uid)]}"
+    if uid in st["judges"] and not solo_of(st, (uid,)):
+        return ("👨‍⚖️ Ты судья этого этапа: судить и ехать на одном этапе нельзя. Ехать можно по исключению от организатора-судьи "
+                "(твои пары он судит соло) или если тебя снимут с судейства.")
     if uid in st["reg"]:
         return "Ты уже записан."
     if uid in st.get("wait", []):
@@ -3201,7 +3250,7 @@ def on_text(msg, uid, aw, text):
         send(uid, f"✅ Ник: {t}")
         if not p:
             for st in stage_list(["reg"]):
-                if not st.get("closed"):
+                if reg_button(uid, st, short=True):
                     send(uid, f"🏁 Сейчас идёт регистрация: {sname(st)}. Можно ехать соло или в составе клуба.",
                          kb([[reg_button(uid, st, short=True)]]))
         return home(uid)
@@ -3252,6 +3301,15 @@ def on_text(msg, uid, aw, text):
             return
         if not target:
             return send(uid, "Не нашёл. Судья должен сначала открыть бота и нажать Start. Подойдёт @ник в Телеграме, ник пилота или ID из /myid.")
+        w = ride_status(st, target)
+        if w and target not in st["judges"]:
+            oj = uid in st["judges"] and is_org(uid) and uid != target
+            send(uid, f"⚠️ {nick(target)} — пилот этого этапа ({w}): судить и ехать на одном этапе нельзя.\n"
+                      + ("В виде исключения можно: его пары будешь судить ты один, соло, а остальные пары — все судьи."
+                         if oj else "Выбери другого судью или сначала убери пилота из участников. Исключение (судит и едет, "
+                                    "а его пары судит соло) может сделать только организатор, который сам судья этого этапа."),
+                 kb([[b("🔓 В виде исключения — его пары сужу соло я", f"sj:{st['id']}:solo:{target}")]]) if oj else None)
+            return judges_menu(uid, st)
         if target not in st["judges"]:
             st["judges"].append(target)
             send(target, f"👨‍⚖️ Тебя назначили судьёй: {sname(st)}. Заезды будут приходить сюда, в личку."
@@ -3412,11 +3470,28 @@ def on_text(msg, uid, aw, text):
     send(uid, "Не понял. /menu — главное меню.")
 
 
+def judge_note(st, j):
+    # пометка в списке судей: едет ли он пилотом и есть ли исключение
+    o, w = solo_of(st, (j,)), ride_status(st, j)
+    if o:
+        return f" — {'едет пилотом' if w else 'может и ехать'} в виде исключения: его пары судит соло {nick(o)}"
+    return f" — ⚠️ ещё и пилот этапа ({w}): судить и ехать на одном этапе нельзя" if w else ""
+
+
+def solo_candidates(uid, st):
+    # кому организатор-судья может разрешить и судить, и ехать: пары такого судьи он судит соло
+    if uid not in st["judges"] or not is_org(uid):
+        return []
+    return [j for j in st["judges"] if j != uid and not solo_of(st, (j,))]
+
+
 def judges_menu(uid, st):
     rows = [[b(f"✖️ {nick(j)}", f"sj:{st['id']}:rm:{j}")] for j in st["judges"]]
+    if solo_candidates(uid, st):
+        rows.append([b("🔓 Судья едет пилотом — исключение", f"sj:{st['id']}:sol")])
     rows += [[b("➕ Добавить судью", f"sj:{st['id']}:add")], [b("⬅️ К этапу", f"sm:{st['id']}")]]
     send(uid, f"👨‍⚖️ Судьи · {sname(st)} · нужно: {st['jn']}\n"
-              + ("\n".join(f"• {mention(j)}" for j in st["judges"]) or "Пока никого."), kb(rows))
+              + ("\n".join(f"• {mention(j)}" + judge_note(st, j) for j in st["judges"]) or "Пока никого."), kb(rows))
 
 
 def car_menu(uid):
@@ -3757,7 +3832,7 @@ def handle_cb(cq):
             return club_pick(uid, p[1])
         res = [register(u, p[1], quiet=False) for u in c["members"]]
         n_ok, n_pend = sum(r.startswith('✅') for r in res), sum(r.startswith('📝') for r in res)
-        return answer(cq, f"Записано из клуба: {n_ok}" + (f", заявок организаторам: {n_pend}" if n_pend else ""), True)
+        return answer(cq, f"Записано из клуба: {n_ok}" + (f", заявок организаторам: {n_pend}" if n_pend else "") + skipped_judges(res), True)
     if k == "rgs":
         c = next((x for x in S["clubs"].values() if x["leader"] == uid), None)
         st = S["stages"].get(p[1])
@@ -3769,11 +3844,13 @@ def handle_cb(cq):
             res = [register(u, p[1], quiet=False) for u in sel if u not in st["reg"] and u not in st.get("pend", [])]
             user(uid)["rgsel"].pop(p[1], None)
             n_ok, n_pend = sum(r.startswith('✅') for r in res), sum(r.startswith('📝') for r in res)
-            answer(cq, f"Записано: {n_ok}" + (f", заявок организаторам: {n_pend}" if n_pend else ""), True)
+            answer(cq, f"Записано: {n_ok}" + (f", заявок организаторам: {n_pend}" if n_pend else "") + skipped_judges(res), True)
             return club_pick(uid, p[1], mid)
         x = int(p[2])
         if x in st["reg"] or x in st.get("pend", []):
             return answer(cq, f"{nick(x)} уже записан — выйти с этапа он может сам в меню.", True)
+        if x in st["judges"] and not solo_of(st, (x,)) and x not in sel:
+            return answer(cq, f"{nick(x)} — судья этого этапа: судить и ехать на одном этапе нельзя.", True)
         if x in sel:
             sel.remove(x)
         elif len(sel) >= CLUB_MAX:
@@ -4156,8 +4233,31 @@ def org_cb(cq, uid, p):
             j = int(p[3])
             if j in st["judges"]:
                 st["judges"].remove(j)
+                for k_ in [k_ for k_, o_ in st.get("solo", {}).items() if k_ == str(j) or o_ == j]:
+                    st["solo"].pop(k_)  # исключение держится на обоих: судье-пилоте и организаторе, который судит его пары
                 send(j, f"👨‍⚖️ Ты больше не судья: {sname(st)}.")
                 log(uid, f"{st['title']}: снят судья {nick(j)}")
+        if len(p) > 2 and p[2] == "sol":  # кому разрешить и судить, и ехать
+            answer(cq)
+            cand = solo_candidates(uid, st)
+            if not cand:
+                return send(uid, "Исключение делает организатор, который сам судья этого этапа: пары судьи-пилота он судит соло.")
+            return send(uid, f"🔓 {sname(st)}: кому разрешить и судить, и ехать?\n"
+                             "Его пары будешь судить ты один, соло; остальные пары — все судьи.",
+                        kb([[b(f"🔓 {nick(j)}", f"sj:{st['id']}:solo:{j}")] for j in cand] + [[b("⬅️ К судьям", f"sj:{st['id']}")]]))
+        if len(p) > 3 and p[2] == "solo":  # исключение: судья едет пилотом, его пары судит соло этот организатор-судья
+            x = int(p[3])
+            if uid not in st["judges"] or x == uid:
+                return answer(cq, "Судить соло пары судьи-пилота может только организатор, который сам судья этого этапа.", True)
+            st.setdefault("solo", {})[str(x)] = uid
+            if x not in st["judges"]:
+                st["judges"].append(x)
+                send(x, f"👨‍⚖️ Тебя назначили судьёй: {sname(st)}. В виде исключения ты ещё и едешь: твои пары судит соло {nick(uid)}, "
+                        "остальные пары — все судьи. Заезды будут приходить сюда, в личку.")
+                judge_resend(x, st["id"], quiet=True)
+            else:
+                send(x, f"🔓 {sname(st)}: в виде исключения ты можешь и судить, и ехать — твои пары судит соло {nick(uid)}.")
+            log(uid, f"{st['title']}: исключение — {nick(x)} судит и едет, его пары судит соло {nick(uid)}")
         answer(cq)
         return judges_menu(uid, st)
     if k == "tze":
@@ -4761,6 +4861,7 @@ def app_api(req):
                 "mvp": pilot(mv)["pid"] if mv and pilot(mv) else None,
                 "picks": my_picks, "pstat": my_stat,
                 "judge": judge, "jq": len(judge_queue(uid)) if judge else 0,
+                "jst": [s_["id"] for s_ in stage_list(["reg"]) if uid in s_["judges"] and not solo_of(s_, (uid,))],
                 "pair": {"sid": a_st["id"], "mid": a_m["id"] if a_m else None,
                          "status": pair_status(a_st, a_m)[1] if a_m else None,
                          "opp_un": S["users"].get(str(a_m["pb"] if a_m["pa"] == uid else a_m["pa"]), {}).get("un") if a_m else None}

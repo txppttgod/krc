@@ -1811,6 +1811,102 @@ c = tap(4016, f"rg:{st42}"); check("without approval: straight into the waiting 
 bot.load_state(); d42 = [x for x in bot.public_data()["stages"] if x["id"] == st42][0]
 check("app data: waiting list in order", [p["nick"] for p in d42["wait"]] == ["Res4016"])
 c = tap(4016, f"ul:{st42}"); check("leaving the waiting list", not S()["stages"][st42]["wait"] and "вышел из запаса" in texts(c))
+# ---------- судить и ехать на одном этапе нельзя; на разных этапах сезона — можно ----------
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:ok"); st43 = max(S()["stages"], key=int)
+tap(2, f"sj:{st43}:add"); dm(2, "@user4020")
+check("pilot of another stage can judge this one", 4020 in S()["stages"][st43]["judges"] and 4020 in S()["stages"][st41]["reg"])
+tap(2, f"sa:{st43}:open")
+c = tap(4020, f"rg:{st43}"); s43 = S()["stages"][st43]
+check("judge cannot sign up for the stage he judges", 4020 not in s43["reg"] + s43.get("wait", []) + s43.get("pend", [])
+      and "судить и ехать на одном этапе нельзя" in texts(c), texts(c))
+c = tap(4020, "m:stages"); check("no sign-up button for the stage you judge", f"rg:{st43}" not in btns(c) and f"rg:{st42}" in btns(c))
+c = tap(4020, f"rg:{st42}"); check("judge of one stage rides another", 4020 in S()["stages"][st42]["wait"])
+tap(4020, f"ul:{st42}")
+r_ = bot.app_api({"init": init_for(4020), "act": "me"}); check("app knows where you judge", r_["jst"] == [st43], r_.get("jst"))
+tap(4021, f"rg:{st43}")
+tap(2, f"sj:{st43}:add"); c = dm(2, "@user4021")
+check("pilot of this stage cannot be its judge", 4021 not in S()["stages"][st43]["judges"] and 4021 in S()["stages"][st43]["reg"]
+      and "судить и ехать на одном этапе нельзя" in texts(c), texts(c))
+bot.load_state(); bot.S["stages"][st43]["judges"].append(4021); bot.save_state()  # так было до запрета: судья уже записан
+c = tap(2, f"sm:{st43}"); check("checklist flags a judge who rides", "Судья едет пилотом: Res4021" in texts(c), texts(c))
+c = tap(2, f"sj:{st43}"); check("judges menu flags him too", "ещё и пилот этапа (записан)" in texts(c), texts(c))
+cl_ = S()["clubs"][cid]; cap_ = cl_["leader"]  # в клубе больше 6 — капитан выбирает состав
+jm_ = next(u for u in cl_["members"] if u != cap_ and str(u) not in S()["banned"])
+tap(2, f"sj:{st43}:add"); dm(2, f"@user{jm_}")
+c = tap(cap_, f"rgc:{st43}"); check("club picker marks the stage's judge", "· судья этапа" in str(c) and len(cl_["members"]) > bot.CLUB_MAX)
+c = tap(cap_, f"rgs:{st43}:{jm_}")
+check("captain cannot pick the stage's judge", "судить и ехать на одном этапе нельзя" in texts(c)
+      and jm_ not in S()["users"][str(cap_)].get("rgsel", {}).get(st43, []), texts(c))
+act_ = {u for x in S()["stages"].values() if x["state"] in ("reg", "qual", "run")
+        for u in x["reg"] + x.get("wait", []) + x.get("pend", []) + x["judges"]} | {x["leader"] for x in S()["clubs"].values()}
+duo = [int(u) for u, p_ in S()["pilots"].items() if not p_.get("club") and not p_.get("bot") and u not in S()["banned"]
+       and int(u) not in act_ and S()["users"].get(u, {}).get("un")][:2]
+tap(duo[0], "cl:new"); dm(duo[0], "Judges Crew"); cid3 = next(k for k, v in S()["clubs"].items() if v["name"] == "Judges Crew")
+tap(duo[0], "cl:me"); tap(duo[0], "cl:add"); dm(duo[0], f"@user{duo[1]}"); tap(duo[1], f"cl:ok:{cid3}")
+tap(2, f"sj:{st43}:add"); dm(2, f"@user{duo[1]}")
+c = tap(duo[0], f"rgc:{st43}"); s43 = S()["stages"][st43]
+check("club sign-up skips the stage's judge", S()["clubs"][cid3]["members"] == duo and duo[0] in s43["reg"]
+      and duo[1] not in s43["reg"] and duo[1] in s43["judges"] and "судьи этапа не записаны: 1" in texts(c), texts(c))
+# ---------- исключение: судья едет пилотом, его пары судит соло организатор-судья ----------
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:ok"); st44 = max(S()["stages"], key=int)
+tap(2, f"sa:{st44}:open")
+for u_ in (4025, 4026, 4027, 4028):
+    tap(u_, f"rg:{st44}")
+tap(2, f"sj:{st44}:add"); dm(2, "@user2"); tap(2, f"sj:{st44}:add"); dm(2, "@user4029")
+tap(1, f"sj:{st44}:add"); c = dm(1, "@user4025")
+check("exception only from an organizer who judges this stage", 4025 not in S()["stages"][st44]["judges"]
+      and f"sj:{st44}:solo:4025" not in btns(c) and "организатор, который сам судья" in texts(c), texts(c))
+c = tap(1, f"sj:{st44}:solo:4025")
+check("non-judge organizer cannot grant it", not S()["stages"][st44].get("solo") and "сам судья" in texts(c), texts(c))
+tap(2, f"sj:{st44}:add"); c = dm(2, "@user4025")
+check("organizer-judge is offered the exception", f"sj:{st44}:solo:4025" in btns(c) and 4025 not in S()["stages"][st44]["judges"])
+c = tap(2, f"sj:{st44}:solo:4025"); s44 = S()["stages"][st44]
+check("exception: judge rides, his pairs are judged solo by the organizer", s44["judges"] == [2, 4029, 4025] and s44["solo"] == {"4025": 2}
+      and 4025 in s44["reg"] and any(q.get("chat_id") == 4025 and "судит соло" in (q.get("text") or "") for m, q in c))
+c = tap(2, f"sm:{st44}")
+check("checklist shows the exception, not an error", "Исключение: Res4025" in texts(c) and "Судья едет пилотом" not in texts(c), texts(c))
+c = tap(2, f"sj:{st44}"); check("judges menu: exception noted, button for others", "в виде исключения" in texts(c) and f"sj:{st44}:sol" in btns(c))
+c = tap(2, f"sj:{st44}:sol")
+check("exception list: other judges only", btns(c)[:1] == [f"sj:{st44}:solo:4029"] and f"sj:{st44}:solo:4025" not in btns(c), btns(c))
+tap(4025, f"ul:{st44}"); c = tap(4025, f"rg:{st44}")
+check("judge with the exception can sign up again", 4025 in S()["stages"][st44]["reg"], texts(c))
+bot.load_state(); s44 = bot.S["stages"][st44]
+check("qualification of the judge-pilot: organizer only", bot.qual_judges(s44, 4025) == [2] and bot.qual_judges(s44, 4026) == [2, 4029, 4025])
+r_ = bot.app_api({"init": init_for(4025), "act": "me"}); check("app lets the judge-pilot sign up", st44 not in r_["jst"])
+bot.load_state()  # два этапа одновременно идти не могут — остальные закрываем
+for k_, x_ in bot.S["stages"].items():
+    if k_ != st44 and x_["state"] in ("qual", "run", "reg"):
+        x_["state"] = "done" if x_["state"] != "reg" else "draft"
+bot.save_state()
+tap(2, f"sa:{st44}:close"); tap(2, f"sa:{st44}:br"); s44 = S()["stages"][st44]
+mg = next(m for m in s44["matches"] if 4025 in (m["pa"], m["pb"]) and m["open"] and not m["done"])
+mo = next(m for m in s44["matches"] if 4025 not in (m["pa"], m["pb"]) and m["pa"] and m["pb"] and m["open"] and not m["done"])
+check("his pair: organizer only; other pairs: all three judges", bot.eligible(s44, mg) == [2] and bot.eligible(s44, mo) == [2, 4029, 4025])
+
+
+def send_videos(m_):
+    for k_ in range(2):
+        VN[0] += 1
+        dm(m_["pa"], video={"file_id": f"ov{VN[0]}", "file_unique_id": f"OV{VN[0]}"})
+        if k_ == 0:
+            tap(m_["pa"], "up:lead:a")
+    return tap(m_["pa"], "up:send")
+
+
+c = send_videos(mg)
+check("solo pair: videos go only to the organizer", any(m == "sendMediaGroup" and q.get("chat_id") == 2 for m, q in c)
+      and not any(m == "sendMediaGroup" and q.get("chat_id") in (4029, 4025) for m, q in c) and "пару решает один" in texts(c), texts(c))
+ti_ = len(bot.mget(S()["stages"][st44], mg["id"])["tries"]) - 1
+c = tap(4029, f"jv:{st44}:{mg['id']}:{ti_}:a")
+check("another judge cannot vote on a solo pair", "судит соло" in texts(c)
+      and "4029" not in bot.mget(S()["stages"][st44], mg["id"])["tries"][ti_]["votes"], texts(c))
+c = tap(2, f"jv:{st44}:{mg['id']}:{ti_}:b"); check("organizer's single vote decides it", bot.mget(S()["stages"][st44], mg["id"])["done"])
+send_videos(mo); ti_ = len(bot.mget(S()["stages"][st44], mo["id"])["tries"]) - 1
+tap(4025, f"jv:{st44}:{mo['id']}:{ti_}:a")
+check("judge-pilot judges the other pairs, one vote is not enough", not bot.mget(S()["stages"][st44], mo["id"])["done"]
+      and "4025" in bot.mget(S()["stages"][st44], mo["id"])["tries"][ti_]["votes"])
+tap(4029, f"jv:{st44}:{mo['id']}:{ti_}:a"); check("two votes decide the other pairs", bot.mget(S()["stages"][st44], mo["id"])["done"])
+tap(2, f"sj:{st44}:rm:2"); check("removing the organizer-judge drops the exception", not S()["stages"][st44].get("solo"))
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)

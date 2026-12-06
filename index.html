@@ -885,6 +885,7 @@ function regBlock(st) {
   const need = st.grow ? Math.max(0, st.grow - st.reg.length - wait.length - (st.pend_n || 0)) : 0;
   const grow = st.grow ? ` Наберётся на топ-${st.grow} — сетку могут расширить` + (need ? ` (не хватает ${need})` : '') + '.' : '';
   if (my === 'pend') return `<div class="note" style="margin-top:10px">Заявка у организаторов — бот напишет, когда её рассмотрят.${full ? ' Сетка набрана: могут взять в запас.' + grow : ''}</div>`;
+  if ((ME.jst || []).includes(st.id)) return '<div class="note" style="margin-top:10px">Ты судья этого этапа — судить и ехать на одном этапе нельзя</div>';
   if (st.closed) return '<div class="note" style="margin-top:10px">Регистрация закрыта — скоро сетка</div>';
   if (full) return link(st.appr ? 'Подать заявку в запас' : 'Записаться в запас', 'rg_' + st.id) + `<div class="note" style="margin-top:6px">Топ-${st.size} набран. В запасе ${wait.length}: если кто-то выйдет, место займёт следующий по очереди.${grow}</div>`;
   return link(st.appr ? 'Подать заявку на этап' : 'Записаться на этап', 'rg_' + st.id) + '<div class="note" style="margin-top:6px">Соло или в составе клуба — одна кнопка для всех</div>';
