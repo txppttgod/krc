@@ -1364,7 +1364,7 @@ function openMatch(sid, mid) {
   if (m.ovr) h += `<div class="note" style="margin-top:6px">↩️ Решение судей отменено организатором${m.ovr.by ? ' (' + esc(m.ovr.by) + ')' : ''}: ${m.ovr.mode === 'rerun' ? 'назначен перезаезд' : 'победу отдал организатор'}.</div>`;
   if (m.until && !m.done) {
     const left = Math.round((m.until * 1000 - Date.now()) / 60000);
-    h += `<div class="note" style="margin-top:6px">${left > 0 ? 'На заезд осталось ~' + left + ' мин' : 'Время на заезд вышло — решает организатор'}</div>`;
+    h += `<div class="note" style="margin-top:6px">${m.from && m.from * 1000 > Date.now() ? 'На заезд ' + Math.round((m.until - m.from) / 60) + ' мин, отсчёт со старта этапа: ' + fmtStart(m.from) : left > 0 ? 'На заезд осталось ~' + left + ' мин' : 'Время на заезд вышло — решает организатор'}</div>`;
   }
   if (m.protest) h += `<h3>Протест</h3><div class="card" style="padding:10px 14px"><div>${esc(m.protest.by)}: «${esc(m.protest.why)}»</div>
     <div class="note">${m.protest.res === 'keep' ? 'Отклонён — решение осталось' : m.protest.res === 'omt' ? 'Принят — перезаезд' : 'На рассмотрении у судей'}</div>

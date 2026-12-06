@@ -1916,6 +1916,37 @@ check("judge-pilot judges the other pairs, one vote is not enough", not bot.mget
       and "4025" in bot.mget(S()["stages"][st44], mo["id"])["tries"][ti_]["votes"])
 tap(4029, f"jv:{st44}:{mo['id']}:{ti_}:a"); check("two votes decide the other pairs", bot.mget(S()["stages"][st44], mo["id"])["done"])
 tap(2, f"sj:{st44}:rm:2"); check("removing the organizer-judge drops the exception", not S()["stages"][st44].get("solo"))
+# ---------- время на заезд считается со старта этапа, даже если сетку построили заранее ----------
+bot.load_state()
+for k_, x_ in bot.S["stages"].items():
+    if x_["state"] in ("qual", "run", "reg"):
+        x_["state"] = "done" if x_["state"] != "reg" else "draft"
+bot.save_state()
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:ok"); st45 = max(S()["stages"], key=int)
+tap(2, f"sa:{st45}:open")
+for u_ in (4030, 4031, 4032, 4033):
+    tap(u_, f"rg:{st45}")
+tap(2, f"sj:{st45}:add"); dm(2, "@user4029")
+T0 = int(time.time()) + 3600
+bot.load_state(); bot.S["stages"][st45].update(start=T0, dl=30); bot.save_state()
+tap(2, f"sa:{st45}:close"); c = tap(2, f"sa:{st45}:br"); s45 = S()["stages"][st45]
+m45 = next(m for m in s45["matches"] if m["open"] and not m["done"] and m["pa"] and m["pb"])
+check("pair message: timer from the stage start", s45["state"] == "run" and any("отсчёт со старта этапа" in (q.get("text") or "") for m, q in c))
+bot.load_state(); pm45 = next(x for x in next(x for x in bot.public_data()["stages"] if x["id"] == st45)["matches"] if x["id"] == m45["id"])
+check("app: deadline counts from the start", pm45["until"] == T0 + 1800 and pm45["from"] == T0, (pm45.get("until"), pm45.get("from"), T0))
+check("bot pair status before the start", "30 мин на заезд с" in bot.pair_status(bot.S["stages"][st45], bot.mget(bot.S["stages"][st45], m45["id"]))[1])
+calls.clear(); bot.load_state(); bot.deadlines(T0 - 600); bot.save_state()
+check("no deadline warnings before the start", not any("осталось" in (q.get("text") or "") for m, q in calls))
+calls.clear(); bot.load_state(); bot.deadlines(T0 + 16 * 60); bot.save_state()
+check("half-time warning counts from the start", any(q.get("chat_id") == m45["pa"] and "осталось ~14 мин" in (q.get("text") or "") for m, q in calls))
+bot.load_state(); bot.mget(bot.S["stages"][st45], m45["id"])["dlh"] = 1; bot.save_state()  # отметка старой версии, ушла до старта
+calls.clear(); bot.load_state(); bot.deadlines(T0 + 16 * 60); bot.save_state()
+check("warning sent before the start is repeated on time", any(q.get("chat_id") == m45["pa"] and "осталось ~14 мин" in (q.get("text") or "")
+                                                                for m, q in calls))
+calls.clear(); bot.load_state(); bot.deadlines(T0 + 17 * 60); bot.save_state()
+check("and only once", not any("осталось" in (q.get("text") or "") for m, q in calls))
+calls.clear(); bot.load_state(); bot.deadlines(T0 + 31 * 60); bot.save_state()
+check("time-out to organizers at start + 30 min", any("время на заезд вышло" in (q.get("text") or "") for m, q in calls))
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)

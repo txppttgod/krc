@@ -1321,8 +1321,9 @@ def pair_status(st, m):
            and (user(u).get("up") or {}).get("sid") == st["id"] and user(u)["up"].get("v")]
     left = ""
     if st.get("dl") and m["open"]:
-        sec = m["open"] + (st["dl"] + m.get("ext", 0)) * 60 - time.time()
-        left = f" · осталось {max(0, int(sec // 60))} мин" if sec > 0 else " · ⏰ время вышло"
+        sec = dl_until(st, m) - time.time()
+        left = (f" · {st['dl'] + m.get('ext', 0)} мин на заезд с {msk_hm(dl_from(st, m))} МСК" if dl_from(st, m) > time.time()
+                else f" · осталось {max(0, int(sec // 60))} мин" if sec > 0 else " · ⏰ время вышло")
     if ups:
         return "upload", f"🎥 загружают видео ({len(user(ups[0])['up']['v'])}/2){left}"
     return "wait", f"🎥 ждём 2 видео{left}"
@@ -1476,7 +1477,9 @@ def notify_open(st, m):
         send(me, f"⚔️ {st['title']} · {m['name']}{trk_line(st)}\nТвоя пара: {nick(me)} vs {nick(opp)}\nСвязь с соперником: {contact(opp)}\n\n"
                  "Катайте по ТЗ и пришлите боту 2 видео: одно, где ведёт один пилот, и второе, где ведёт другой. "
                  "Сдать может любой из вас — второй раз сдавать не нужно."
-                 + (f"\n\n⏳ На заезд {st['dl']} мин." if st.get("dl") else ""),
+                 + ((f"\n\n⏳ На заезд {st['dl']} мин"
+                     + (f" — отсчёт со старта этапа: {fmt_start(dl_from(st, m))}." if dl_from(st, m) > time.time() else "."))
+                    if st.get("dl") else ""),
              kb([[b("📋 ТЗ парных заездов", f"tz:{st['id']}:b"), b("⚔️ Моя пара", "m:pair")], [dm_button(opp)]]))
 
 
@@ -1943,6 +1946,21 @@ def withdraw(cq, sid, mid, ti):
 
 
 # ---------- Дедлайн на пару ----------
+def dl_from(st, m):
+    # время на заезд идёт с момента, когда пара открылась, но не раньше старта этапа:
+    # сетку можно построить заранее — отсчёт всё равно начнётся со старта
+    return max(m["open"] or 0, st.get("start") or 0)
+
+
+def dl_until(st, m):
+    return dl_from(st, m) + (st["dl"] + m.get("ext", 0)) * 60
+
+
+def msk_hm(ts):
+    g = time.gmtime(ts + MSK)
+    return f"{g.tm_hour:02d}:{g.tm_min:02d}"
+
+
 def restart_deadline(m):
     m["open"] = int(time.time())
     m["ext"] = 0
@@ -1958,15 +1976,16 @@ def deadlines(now):
         for m in st["matches"]:
             if not m["open"] or m["done"] or try_open(m):
                 continue
-            limit = (st["dl"] + m.get("ext", 0)) * 60
-            if not m.get("dlh") and now - m["open"] > limit / 2:
-                m["dlh"] = 1
+            base, limit = dl_from(st, m), (st["dl"] + m.get("ext", 0)) * 60
+            # отметки — время отправки: что ушло раньше начала отсчёта (сетку строили до старта), не считается
+            if m.get("dlh", 0) < base and now - base > limit / 2:
+                m["dlh"] = int(now)
                 changed = True
-                left = max(1, int((m["open"] + limit - now) // 60))
+                left = max(1, int((base + limit - now) // 60))
                 for x in (m["pa"], m["pb"]):
                     send(x, f"⏳ {sname(st)} · {m['name']}: на заезд осталось ~{left} мин. Пришлите 2 видео боту.")
-            if not m.get("dlw") and now - m["open"] > limit:
-                m["dlw"] = 1
+            if m.get("dlw", 0) < base and now - base > limit:
+                m["dlw"] = int(now)
                 changed = True
                 orgs_dm(f"⌛ {sname(st)} · {m['name']}: {nick(m['pa'])} vs {nick(m['pb'])} — время на заезд вышло, видео нет.",
                         kb([[b(f"Тех. победа {nick(m['pa'])}", f"mr:{st['id']}:{m['id']}:a"),
@@ -2557,7 +2576,8 @@ def public_data():
                             "judging": bool(try_open(m)) and not m["done"], "omt": m["omt"], "tries": tries, "manual": m.get("manual", False),
                             "picks": [sum(1 for v in pk.values() if v == "a"), sum(1 for v in pk.values() if v == "b")],
                             "pick_open": bool(pick_open(st, m)),
-                            "until": (m["open"] + (st.get("dl", 0) + m.get("ext", 0)) * 60) if st.get("dl") and m["open"] and not m["done"] else None,
+                            "until": dl_until(st, m) if st.get("dl") and m["open"] and not m["done"] else None,
+                            "from": dl_from(st, m) if st.get("dl") and m["open"] and not m["done"] else None,
                             "protest": {"by": nick(m["protest"]["by"]), "why": m["protest"]["why"], "res": m["protest"]["res"],
                                         "votes": [[nick(int(j)), v] for j, v in m["protest"]["votes"].items()] if m["protest"]["res"] else []}
                             if m.get("protest") else None})
