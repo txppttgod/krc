@@ -1716,7 +1716,7 @@ def judge_stats(all_time=False):
                 for j in (last or {}).get("votes", {}):
                     r = out.setdefault(j, {"n": 0, "dif": 0, "rej": 0, "miss": 0, "dt": [], "omt": 0, "pr": 0, "pr_ok": 0})
                     r["pr"] += 1
-                    r["pr_ok"] += pr.get("res") == "omt"
+                    r["pr_ok"] += pr.get("res") in ("omt", "flip")
     return out
 
 
@@ -1806,7 +1806,10 @@ def judge_post_text(st, m, t):
             break
     res = f"🔁 OMT — перезаезд (было OMT: {n})" if t["res"] == "omt" else f"🏁 Побеждает {choice_name(m, t['res'])}"
     solo = "\n👤 Соло: в паре судья этапа — такие пары решает один организатор-судья" if solo_of(st, (m["pa"], m["pb"])) else ""
-    return f"⚖️ {sname(st)} · {m['name']}\n{side_name(m, 'a')} vs {side_name(m, 'b')}\n{res}\n{votes}{solo}"
+    pr = m.get("protest") or {}
+    flip = (f"\n\n📣 После протеста решение изменено: побеждает {nick(m['w'])}" if pr.get("res") == "flip"
+            and t is next((x for x in reversed(m["tries"]) if x["res"] in ("a", "b")), None) else "")
+    return f"⚖️ {sname(st)} · {m['name']}\n{side_name(m, 'a')} vs {side_name(m, 'b')}\n{res}\n{votes}{solo}{flip}"
 
 
 def choice_name(m, c):
@@ -2035,6 +2038,9 @@ def deadlines(now):
 
 
 # ---------- Протесты: решают те же судьи, все голоса равны ----------
+PR_VOTES = {"keep": "оставить", "flip": "поменять", "omt": "OMT"}
+
+
 def protest_start(cq, sid, mid):
     uid = cq["from"]["id"]
     st = S["stages"].get(sid)
@@ -2043,6 +2049,8 @@ def protest_start(cq, sid, mid):
         return answer(cq, "Протест может подать только проигравший в этой паре.", True)
     if m.get("manual"):
         return answer(cq, "Результат поставил организатор (техническое решение) — протест по нему не подаётся.", True)
+    if m.get("protest") and m["protest"].get("res"):
+        return answer(cq, "Протест по этой паре уже рассмотрен — решение окончательное.", True)
     if not st.get("pw") or time.time() - m.get("dec_t", 0) > st["pw"] * 60:
         return answer(cq, "Время на протест вышло.", True)
     if m.get("protest"):
@@ -2059,13 +2067,36 @@ def protest_submit(uid, st, m, why):
     js = eligible(st, m)
     if not js:
         orgs_dm(f"📣 Протест {nick(uid)} · {sname(st)} · {m['name']}: «{pr['why']}». Судей нет — реши вручную.")
+    cas = touched_by(st, m)
+    warn = ("\n\n⚠️ Дальше по сетке уже открыты пары: " + "; ".join(f"{x['name']} ({nick(x['pa'])} vs {nick(x['pb'])})" for x in cas[:5])
+            + (f" и ещё {len(cas) - 5}" if len(cas) > 5 else "") + ". Если поменять решение или назначить OMT, они начнутся заново.") if cas else ""
     for j in js:
         pr["jm"][str(j)] = send(j, f"📣 Протест · {sname(st)} · {m['name']}\n{nick(uid)}: «{pr['why']}»\n"
-                                   f"Решение было: победил {nick(m['w'])}. Видео: /start w_{st['id']}_{m['id']}",
-                                kb([[b("✅ Оставить решение", f"pv:{st['id']}:{m['id']}:keep"),
-                                     b("🔁 OMT — перезаезд", f"pv:{st['id']}:{m['id']}:omt")]]))
+                                   f"Решение было: победил {nick(m['w'])}. Видео: /start w_{st['id']}_{m['id']}{warn}",
+                                protest_kb(st, m))
     send(uid, "📣 Протест отправлен судьям. Бот напишет решение.")
     send(m["w"], f"📣 {nick(uid)} подал протест по паре {m['name']}. Судьи пересмотрят её.")
+
+
+def protest_kb(st, m):
+    # три исхода: оставить решение, поменять его (победа второму пилоту), перезаезд
+    pv = f"pv:{st['id']}:{m['id']}"
+    return kb([[b(f"✅ Оставить решение — победа {nick(m['w'])}", f"{pv}:keep")],
+               [b(f"🔄 Поменять решение — победа {nick(m['l'])}", f"{pv}:flip")],
+               [b("🔁 OMT — перезаезд", f"{pv}:omt")]])
+
+
+def protest_result(st, m, pr):
+    # решает большинство; голоса разошлись: если большинство против прежнего решения — перезаезд, иначе решение остаётся
+    js = eligible(st, m)
+    need = 1 if st["jn"] == 1 else min(2, max(1, len(js)))
+    votes = list(pr["votes"].values())
+    for c in ("flip", "omt", "keep"):
+        if votes.count(c) >= need:
+            return c
+    if len(votes) >= len(js):
+        return "omt" if votes.count("flip") + votes.count("omt") >= need else "keep"
+    return None
 
 
 def protest_vote(cq, sid, mid, c):
@@ -2077,34 +2108,77 @@ def protest_vote(cq, sid, mid, c):
         return answer(cq, "Ты не судья этой пары.", True)
     if pr["res"] or str(j) in pr["votes"]:
         return answer(cq, "Голос уже учтён или протест решён.", True)
+    if c not in PR_VOTES:
+        return answer(cq, "Непонятный голос.", True)
     pr["votes"][str(j)] = c
-    js = eligible(st, m)
-    need = 1 if st["jn"] == 1 else min(2, len(js))
-    votes = list(pr["votes"].values())
-    res = "omt" if votes.count("omt") >= need else "keep" if votes.count("keep") >= need else \
-        ("keep" if len(votes) >= len(js) else None)  # голоса разошлись — решение остаётся
-    answer(cq, "Голос учтён")
+    res = protest_result(st, m, pr)
+    answer(cq, f"Голос учтён: {PR_VOTES[c]}")
     if not res:
         return
     pr["res"] = res
-    txt = "\n".join(f"• {nick(int(x))}: {'OMT' if v == 'omt' else 'оставить'}" for x, v in pr["votes"].items())
+    txt = "\n".join(f"• {nick(int(x))}: {PR_VOTES.get(v, v)}" for x, v in pr["votes"].items())
+    head = {"keep": "отклонён — решение остаётся", "omt": "принят — перезаезд",
+            "flip": f"принят — решение изменено, побеждает {nick(m['l'])}"}[res]
     if not st.get("test"):
-        post_channel(f"📣 {sname(st)} · {m['name']}\nПротест {nick(pr.get('by')) if pr.get('by') else ''} "
-                     + ("принят — перезаезд" if res == "omt" else "отклонён — решение остаётся") + f"\n{txt}", runs_rows(st, m), kind="judge")
+        post_channel(f"📣 {sname(st)} · {m['name']}\nПротест {nick(pr.get('by')) if pr.get('by') else ''} {head}\n{txt}",
+                     runs_rows(st, m), kind="judge")
     for jj, mmid in pr["jm"].items():
-        edit(int(jj), mmid, f"📣 Протест · {m['name']}: {'принят — OMT' if res == 'omt' else 'отклонён'}\n{txt}")
+        edit(int(jj), mmid, f"📣 Протест · {m['name']}: {head}\n{txt}")
     if res == "keep":
         for x in (m["pa"], m["pb"]):
             send(x, f"📣 Протест по паре {m['name']} отклонён — решение остаётся.\n{txt}")
         return
-    if reset_result(st, m) != "ok":
-        orgs_dm(f"📣 Протест по {sname(st)} · {m['name']} принят (OMT), но следующая пара уже ехала — реши вручную.")
-        return
-    m["omt"] += 1
-    m.setdefault("protests", []).append(m.pop("protest"))  # после перезаезда можно будет подать новый протест
-    restart_deadline(m)
-    for x in (m["pa"], m["pb"]):
-        send(x, f"📣 Протест принят: {m['name']} — OMT, перезаезд. Пришлите новые 2 видео.\n{txt}")
+    protest_apply(st, m, res, txt)
+
+
+def protest_apply(st, m, res, txt):
+    # протест принят: flip — победа второму пилоту, omt — перезаезд. Пары дальше по сетке, куда ушёл прежний
+    # результат, начинаются заново — так же, как при отмене решения организатором
+    old_w, old_l = m["w"], m["l"]
+    cascade = touched_by(st, m)
+    what = f"решение изменено, победа {nick(old_l)}" if res == "flip" else "перезаезд"
+    if res == "flip":
+        m.update(w=old_l, l=old_w, dec_t=int(time.time()))
+        for p in (old_l, old_w):
+            send(p, f"📣 Протест принят · {sname(st)} · {m['name']}: судьи изменили решение — побеждает {nick(old_l)}.\n{txt}")
+        t = next((x for x in reversed(m["tries"]) if x["res"] in ("a", "b")), None)
+        ch = S.get("channel")
+        if t and t.get("cmid") and ch:  # в посте с решением судей — строка о том, что решение изменено
+            rows = runs_rows(st, m)
+            edit(ch["id"], t["cmid"], judge_post_text(st, m, t), kb(rows) if rows else None)
+    else:
+        if m["tries"] and m["tries"][-1]["res"] in ("a", "b"):
+            m["tries"][-1]["res"] = "reset"
+        m.update(done=False, w=None, l=None, dec_t=None)
+        m["omt"] += 1
+        m.setdefault("protests", []).append(m.pop("protest"))  # после перезаезда можно будет подать новый протест
+        restart_deadline(m)
+        for p in (m["pa"], m["pb"]):
+            send(p, f"📣 Протест принят: {m['name']} — OMT, перезаезд. Пришлите новые 2 видео.\n{txt}")
+    told = set()
+    for x in cascade:
+        tx = try_open(x)
+        if tx:  # заезд следующей пары висел у судей — гасим кнопки голосования
+            for jj, mmid in tx["jm"].items():
+                edit(int(jj), mmid, f"↩️ {sname(st)} · {x['name']}: заезд отменён — по протесту изменился результат пары {m['name']}. "
+                                    "Голосовать не нужно.")
+        for pl in (x["pa"], x["pb"]):
+            if pl is not None and pl not in told:
+                told.add(pl)
+                send(pl, f"⚠️ {sname(st)} · {x['name']}: пара отменена — по протесту изменился результат пары {m['name']}. "
+                         "Если ты по-прежнему в сетке, новая пара придёт отдельным сообщением.")
+    if cascade:
+        orgs_dm(f"📣 {sname(st)} · {m['name']}: протест принят ({what}). Начинаются заново пары, которые уже были открыты: "
+                + "; ".join(f"{x['name']} ({nick(x['pa'])} vs {nick(x['pb'])})" for x in cascade[:8])
+                + (f" и ещё {len(cascade) - 8}" if len(cascade) > 8 else "") + ". Их пилотам бот уже написал.")
+    for d in dependents(st, m["id"]):
+        void_match(mget(st, d))
+    if st["state"] == "done":
+        st.update(state="run", places={}, pts={})
+    log(None, f"{st['title']} · {m['name']}: протест принят — {what}" + (f", сброшено следующих пар: {len(cascade)}" if cascade else ""))
+    if res == "flip" and not st.get("test"):
+        check_ach(old_l)
+    advance(st)
 
 
 # ---------- Новости, очки, сезоны ----------
@@ -3833,6 +3907,11 @@ def deep_start(uid, arg):
                 {"type": "video", "media": t["v"][1], "caption": f"ведёт {side_name(m, 'b')}"}]})
             send(uid, f"Решение: {choice_name(m, t['res'])}\n" + "\n".join(f"• {nick(int(j))}: {choice_name(m, v)}"
                                                                           for j, v in t["votes"].items()))
+        pr = m.get("protest")
+        if pr and pr.get("res") in ("keep", "flip"):
+            send(uid, f"📣 Протест {nick(pr['by'])}: " + (f"принят — решение изменено, побеждает {nick(m['w'])}" if pr["res"] == "flip"
+                                                          else "отклонён — решение осталось") + "\n"
+                 + "\n".join(f"• {nick(int(j))}: {PR_VOTES.get(v, v)}" for j, v in pr["votes"].items()))
         return
     if parts[0] == "club":
         return club_menu(uid)

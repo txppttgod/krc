@@ -514,7 +514,7 @@ check("loser gets protest button, winner not", any(f"pr:{st5}:U1-1" == x for x i
       and not any(x.startswith("pr:") for x in btns([("x", p) for p in to(c, A5)])))
 c = tap(A5, f"pr:{st5}:U1-1"); check("winner cannot protest", "только проигравший" in texts(c))
 tap(B5, f"pr:{st5}:U1-1"); c = dm(B5, "Соперник срезал зону")
-check("protest sent to judges", any(f"pv:{st5}:U1-1:omt" == x for x in btns(c)) and S()["stages"][st5]["matches"][0]["protest"]["why"] == "Соперник срезал зону")
+check("protest sent to judges", any(f"pv:{st5}:U1-1:omt" == x for x in btns(c)) and f"pv:{st5}:U1-1:flip" in btns(c) and S()["stages"][st5]["matches"][0]["protest"]["why"] == "Соперник срезал зону")
 c = tap(B5, f"pr:{st5}:U1-1"); check("one protest at a time", "уже подан" in texts(c))
 tap(11, f"pv:{st5}:U1-1:omt"); c = tap(12, f"pv:{st5}:U1-1:omt")
 m5 = bot.mget(S()["stages"][st5], "U1-1")
@@ -1963,6 +1963,74 @@ tap(2, f"sa:{st45}:pwset:15"); check("protest window changed mid-stage", S()["st
 c = tap(2, f"sa:{st45}:dlset:0")
 check("time limit can be removed", S()["stages"][st45]["dl"] == 0 and "больше не ограничено" in texts(c)
       and "На заезд: без лимита" in str(c), texts(c))
+# ---------- протест: судьи могут поменять решение ----------
+bot.load_state()
+for k_, x_ in bot.S["stages"].items():
+    if x_["state"] in ("qual", "run", "reg"):
+        x_["state"] = "done" if x_["state"] != "reg" else "draft"
+bot.S["channel"]["topics"] = {"news": 12, "judge": 6, "clubs": 8}  # решения судей публикуются только в своей теме
+bot.save_state()
+tap(2, "st:new"); tap(2, "sd:qual"); tap(2, "sd:pw"); tap(2, "sd:ok"); st46 = max(S()["stages"], key=int)
+for j in (11, 12, 13):
+    tap(2, f"sj:{st46}:add"); dm(2, f"@user{j}")
+tap(2, f"sa:{st46}:open")
+for u_ in (4030, 4031, 4032, 4033):
+    tap(u_, f"rg:{st46}")
+tap(2, f"sa:{st46}:close"); tap(2, f"sa:{st46}:br"); s46 = S()["stages"][st46]
+r46 = [m for m in s46["matches"] if m["open"] and not m["done"] and m["pa"] and m["pb"]]
+check("protest flip setup: two pairs, 3 judges, protests on", len(r46) == 2 and s46["pw"] == 10 and len(s46["judges"]) == 3,
+      (len(r46), s46["pw"], s46["judges"]))
+m1_, m2_ = r46
+
+
+def ride46(m_, k_):
+    p_ = m_["pa"]
+    dm(p_, video={"file_id": f"prf{k_}a", "file_unique_id": f"PRF{k_}A"}); tap(p_, "up:lead:a")
+    dm(p_, video={"file_id": f"prf{k_}b", "file_unique_id": f"PRF{k_}B"}); return tap(p_, "up:send")
+
+
+ride46(m1_, 1); tap(11, f"jv:{st46}:{m1_['id']}:0:a"); tap(12, f"jv:{st46}:{m1_['id']}:0:a")
+ride46(m2_, 2); tap(11, f"jv:{st46}:{m2_['id']}:0:a"); tap(12, f"jv:{st46}:{m2_['id']}:0:a")
+A46, B46 = m1_["pa"], m1_["pb"]
+fin46 = next(x for x in S()["stages"][st46]["matches"] if x["open"] and not x["done"] and A46 in (x["pa"], x["pb"]))
+C46 = fin46["pb"] if fin46["pa"] == A46 else fin46["pa"]
+ride46(fin46, 3)  # следующая пара уже откатала и ждёт судей
+tap(B46, f"pr:{st46}:{m1_['id']}"); c = dm(B46, "Он срезал зону")
+check("protest: judges can change the decision", f"pv:{st46}:{m1_['id']}:flip" in btns(c) and f"pv:{st46}:{m1_['id']}:keep" in btns(c)
+      and f"pv:{st46}:{m1_['id']}:omt" in btns(c) and "Поменять решение — победа" in str(c) and "начнутся заново" in texts(c), texts(c))
+bot.load_state(); ps0 = bot.judge_stats().get("11", {}).get("pr_ok", 0)
+tap(11, f"pv:{st46}:{m1_['id']}:flip"); check("one vote is not enough", bot.mget(S()["stages"][st46], m1_["id"])["w"] == A46)
+c = tap(12, f"pv:{st46}:{m1_['id']}:flip")
+s46 = S()["stages"][st46]; mm1 = bot.mget(s46, m1_["id"]); f46 = bot.mget(s46, fin46["id"])
+check("protest: decision changed, the other pilot wins", mm1["done"] and mm1["w"] == B46 and mm1["l"] == A46
+      and mm1["protest"]["res"] == "flip", (mm1["w"], mm1.get("protest")))
+check("decision change: both pilots told", any("судьи изменили решение — побеждает" in (p.get("text") or "") for p in to(c, A46))
+      and any("судьи изменили решение — побеждает" in (p.get("text") or "") for p in to(c, B46)))
+check("decision change: channel post", any(m == "sendMessage" and "Протест" in (q.get("text") or "")
+                                           and "принят — решение изменено" in (q.get("text") or "") for m, q in c), texts(c))
+check("decision change: judges' decision post updated", any(m == "editMessageText" and "После протеста решение изменено" in (q.get("text") or "")
+                                                             for m, q in c), texts(c))
+check("decision change: the next pair starts over with the new winner", B46 in (f46["pa"], f46["pb"]) and A46 not in (f46["pa"], f46["pb"])
+      and f46["open"] and not f46["done"] and f46["tries"] and all(t["res"] == "annul" for t in f46["tries"]),
+      (f46["pa"], f46["pb"], f46["open"], [t["res"] for t in f46["tries"]]))
+check("decision change: riders of the cancelled pair, its judges and organizers told",
+      any("пара отменена" in (p.get("text") or "") for p in to(c, A46)) and any("пара отменена" in (p.get("text") or "") for p in to(c, C46))
+      and any(m == "editMessageText" and "заезд отменён — по протесту" in (q.get("text") or "") for m, q in c)
+      and any("Начинаются заново пары" in (p.get("text") or "") for p in to(c, 2))
+      and any("Твоя пара" in (p.get("text") or "") for p in to(c, B46)), texts(c))
+bot.load_state(); check("judge stats: changed decision counts as an accepted protest", bot.judge_stats()["11"]["pr_ok"] == ps0 + 1)
+c = tap(A46, f"pr:{st46}:{m1_['id']}"); check("no protest against the protest decision", "окончательное" in texts(c), texts(c))
+pm46 = next(x for x in next(x for x in bot.public_data()["stages"] if x["id"] == st46)["matches"] if x["id"] == m1_["id"])
+check("app: changed decision", pm46["protest"]["res"] == "flip" and pm46["w"] == ("a" if mm1["pa"] == B46 else "b")
+      and any(v == "flip" for j_, v in pm46["protest"]["votes"]), pm46.get("protest"))
+c = dm(150, f"/start w_{st46}_{m1_['id']}"); check("pair videos show the protest outcome", "решение изменено" in texts(c), texts(c))
+B2 = bot.mget(S()["stages"][st46], m2_["id"])["l"]
+tap(B2, f"pr:{st46}:{m2_['id']}"); dm(B2, "Не согласен")
+tap(11, f"pv:{st46}:{m2_['id']}:keep"); tap(12, f"pv:{st46}:{m2_['id']}:flip"); c = tap(13, f"pv:{st46}:{m2_['id']}:omt")
+s46 = S()["stages"][st46]; mm2 = bot.mget(s46, m2_["id"]); f46 = bot.mget(s46, fin46["id"])
+check("split protest, majority against the decision -> OMT", not mm2["done"] and mm2["omt"] == 1 and not mm2.get("protest")
+      and mm2["protests"][-1]["res"] == "omt" and not f46["open"] and any("пара отменена" in (p.get("text") or "") for p in to(c, B46)),
+      (mm2["done"], mm2["omt"], f46["open"]))
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)
