@@ -1947,6 +1947,22 @@ calls.clear(); bot.load_state(); bot.deadlines(T0 + 17 * 60); bot.save_state()
 check("and only once", not any("осталось" in (q.get("text") or "") for m, q in calls))
 calls.clear(); bot.load_state(); bot.deadlines(T0 + 31 * 60); bot.save_state()
 check("time-out to organizers at start + 30 min", any("время на заезд вышло" in (q.get("text") or "") for m, q in calls))
+# ---------- посреди этапа: время на заезд и окно протестов ----------
+c = tap(2, f"sm:{st45}"); check("running stage menu: time and protest buttons", f"sa:{st45}:dlm" in btns(c) and f"sa:{st45}:pwm" in btns(c))
+c = tap(2, f"sa:{st45}:edit")
+check("settings of a running stage open what can be changed", f"sa:{st45}:dlm" in btns(c) and "уже начался" not in texts(c), texts(c))
+c = tap(2, f"sa:{st45}:dlm"); check("time options", f"sa:{st45}:dlset:60" in btns(c) and f"sa:{st45}:dlset:0" in btns(c))
+bot.load_state(); bot.S["stages"][st45]["start"] = int(time.time()) - 600; bot.save_state()  # этап уже идёт
+c = tap(2, f"sa:{st45}:dlset:60"); s45 = S()["stages"][st45]
+check("time per pair changed mid-stage, riders told", s45["dl"] == 60
+      and any(q.get("chat_id") == m45["pa"] and "теперь 60 мин — успейте до" in (q.get("text") or "") for m, q in c), texts(c))
+bot.load_state(); pm45 = next(x for x in next(x for x in bot.public_data()["stages"] if x["id"] == st45)["matches"] if x["id"] == m45["id"])
+check("open pairs get the new deadline", pm45["until"] - pm45["from"] == 3600 and not bot.mget(bot.S["stages"][st45], m45["id"]).get("dlw"))
+c = tap(2, f"sa:{st45}:pwm"); check("protest options", f"sa:{st45}:pwset:15" in btns(c))
+tap(2, f"sa:{st45}:pwset:15"); check("protest window changed mid-stage", S()["stages"][st45]["pw"] == 15)
+c = tap(2, f"sa:{st45}:dlset:0")
+check("time limit can be removed", S()["stages"][st45]["dl"] == 0 and "больше не ограничено" in texts(c)
+      and "На заезд: без лимита" in str(c), texts(c))
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)

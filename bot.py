@@ -1961,6 +1961,46 @@ def msk_hm(ts):
     return f"{g.tm_hour:02d}:{g.tm_min:02d}"
 
 
+def dl_changed(st):
+    # время на заезд поменяли посреди этапа: у открытых пар новый срок, пилотам, которые ещё катают, — сообщение
+    now, n = time.time(), 0
+    for m in st["matches"]:
+        if not m["open"] or m["done"] or m["pa"] is None or m["pb"] is None:
+            continue
+        m.pop("dlw", None)
+        if st.get("dl") and now - dl_from(st, m) > (st["dl"] + m.get("ext", 0)) * 60 / 2:
+            m["dlh"] = int(now)  # о новом сроке пилоты узнают из сообщения ниже — второе «осталось» не нужно
+        else:
+            m.pop("dlh", None)
+        if try_open(m):
+            continue  # заезд уже у судей
+        n += 1
+        total = (st.get("dl") or 0) + m.get("ext", 0)
+        if not st.get("dl"):
+            txt = "время на заезд больше не ограничено."
+        elif dl_from(st, m) > now:
+            txt = f"время на заезд теперь {total} мин, отсчёт со старта: {msk_hm(dl_from(st, m))} МСК."
+        elif dl_until(st, m) > now:
+            txt = f"время на заезд теперь {total} мин — успейте до {msk_hm(dl_until(st, m))} МСК."
+        else:
+            txt = f"время на заезд теперь {total} мин — срок уже прошёл, пришлите видео как можно скорее."
+        for x in (m["pa"], m["pb"]):
+            send(x, f"⏳ {sname(st)} · {m['name']}: {txt}")
+    return n
+
+
+def live_row(st):
+    return [b(f"⏳ На заезд: {st['dl']} мин" if st.get("dl") else "⏳ На заезд: без лимита", f"sa:{st['id']}:dlm"),
+            b(f"📣 Протест: {st['pw']} мин" if st.get("pw") else "📣 Протесты: нет", f"sa:{st['id']}:pwm")]
+
+
+def live_settings(uid, st):
+    # посреди этапа меняем только то, что не ломает сетку
+    send(uid, f"⚙️ {sname(st)} · этап идёт\nСетку и формат посреди этапа не меняем. Можно поменять время на заезд "
+              "(сразу и для пар, которые сейчас катают) и окно для протеста после решения судей.",
+         kb([live_row(st), [b("⬅️ К этапу", f"sm:{st['id']}")]]))
+
+
 def restart_deadline(m):
     m["open"] = int(time.time())
     m["ext"] = 0
@@ -3107,6 +3147,8 @@ def stage_menu(uid, st):
     if s == "run":
         rows.insert(0, [b("📡 Пары сейчас", f"sa:{sid}:live")])
         rows.append([b("👨‍⚖️ Судьи", f"sj:{sid}"), b("🛠 Результат вручную", f"sa:{sid}:man")])
+    if s in ("qual", "run"):  # посреди этапа — время на заезд и окно протестов
+        rows.append(live_row(st))
     if st.get("pend"):
         rows.append([b(f"📝 Заявки ({len(st['pend'])})", f"sa:{sid}:pend")])
     if s in ("draft", "reg", "qual", "run"):
@@ -4226,7 +4268,7 @@ def org_cb(cq, uid, p):
             if d.get("edit"):
                 st = S["stages"].get(d["edit"])
                 if not st or st["state"] not in ("draft", "reg"):
-                    return answer(cq, "Этап уже начался — настройки менять нельзя.", True)
+                    return answer(cq, "Этап уже начался — время на заезд и протесты меняются в меню этапа: кнопки ⏳ и 📣.", True)
                 if d.get("start") != st.get("start"):
                     st["rem"] = {}  # время старта поменялось — напоминания пойдут заново
                 st.update({x: d.get(x) for x in ("title", "date", "size", "de", "qual", "jn", "dl", "pw", "test", "appr", "start", "cls")})
@@ -4552,12 +4594,40 @@ def stage_action(cq, uid, st, act, extra):
         return answer(cq, "Этапа нет.", True)
     s = st["state"]
     if act == "edit":
+        if s in ("qual", "run"):
+            answer(cq)
+            return live_settings(uid, st)
         if s not in ("draft", "reg"):
-            return answer(cq, "Этап уже начался.", True)
+            return answer(cq, "Этап уже завершён.", True)
         user(uid)["draft"] = {x: st.get(x, 0) for x in ("title", "date", "size", "de", "qual", "jn", "dl", "pw", "test", "appr")} | \
             {"edit": st["id"], "start": st.get("start"), "cls": st.get("cls", "proam"), "track": st.get("track", "")}
         answer(cq)
         return send(uid, draft_text(user(uid)["draft"]), draft_kb(user(uid)["draft"]))
+    if act == "dlm" and s != "done":
+        answer(cq)
+        opts = [15, 20, 30, 45, 60, 90, 120, 0]
+        rows = [[b(("✅ " if st.get("dl", 0) == v else "") + (f"{v} мин" if v else "без лимита"), f"sa:{st['id']}:dlset:{v}")
+                 for v in opts[i:i + 4]] for i in range(0, len(opts), 4)]
+        return send(uid, f"⏳ {sname(st)}: сколько минут даём паре на заезд?\nНовое время сразу действует и для пар, которые сейчас катают: "
+                         "отсчёт с того же момента, пилотам придёт новый срок.", kb(rows + [[b("⬅️ К этапу", f"sm:{st['id']}")]]))
+    if act == "dlset" and extra and s != "done":
+        st["dl"] = max(0, min(600, int(extra[0])))
+        n = dl_changed(st)
+        log(uid, f"{st['title']}: время на заезд — {str(st['dl']) + ' мин' if st['dl'] else 'без лимита'}")
+        answer(cq, f"Время на заезд: {str(st['dl']) + ' мин' if st['dl'] else 'без лимита'}" + (f". Новый срок ушёл пилотам пар: {n}" if n else ""), True)
+        return stage_menu(uid, st)
+    if act == "pwm" and s != "done":
+        answer(cq)
+        opts = [5, 10, 15, 30, 0]
+        rows = [[b(("✅ " if st.get("pw", 0) == v else "") + (f"{v} мин" if v else "без протестов"), f"sa:{st['id']}:pwset:{v}")
+                 for v in opts[i:i + 4]] for i in range(0, len(opts), 4)]
+        return send(uid, f"📣 {sname(st)}: сколько минут после решения судей можно подать протест?",
+                    kb(rows + [[b("⬅️ К этапу", f"sm:{st['id']}")]]))
+    if act == "pwset" and extra and s != "done":
+        st["pw"] = max(0, min(120, int(extra[0])))
+        log(uid, f"{st['title']}: протест после решения — {str(st['pw']) + ' мин' if st['pw'] else 'нет'}")
+        answer(cq, f"Протест после решения: {str(st['pw']) + ' мин' if st['pw'] else 'нет'}", True)
+        return stage_menu(uid, st)
     if act == "track" and s != "done":
         user(uid)["aw"] = f"st_track:{st['id']}"
         answer(cq)
