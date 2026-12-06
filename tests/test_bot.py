@@ -2031,6 +2031,31 @@ s46 = S()["stages"][st46]; mm2 = bot.mget(s46, m2_["id"]); f46 = bot.mget(s46, f
 check("split protest, majority against the decision -> OMT", not mm2["done"] and mm2["omt"] == 1 and not mm2.get("protest")
       and mm2["protests"][-1]["res"] == "omt" and not f46["open"] and any("пара отменена" in (p.get("text") or "") for p in to(c, B46)),
       (mm2["done"], mm2["omt"], f46["open"]))
+# ---------- организатор видит голоса судей до окончательного решения ----------
+ride46(m2_, 4)  # перезаезд после OMT по протесту
+tap(11, f"jv:{st46}:{m2_['id']}:1:a")
+s46 = S()["stages"][st46]; mm2 = bot.mget(s46, m2_["id"]); n11, sa2 = bot.nick(11), bot.side_name(mm2, "a")
+c = tap(2, f"sa:{st46}:live")
+check("organizer sees judges' votes before the decision", f"🗳 {n11} — {sa2}" in texts(c) and "ждём:" in texts(c)
+      and "видят только организаторы" in texts(c), texts(c))
+r = api({"init": init_for(2), "act": "jvotes", "sid": st46, "mid": m2_["id"]})
+check("app: organizer gets judges' votes", r["ok"] and r["jv"]["kind"] == "pair" and r["jv"]["votes"] == [[n11, sa2, ""]]
+      and len(r["jv"]["wait"]) == 2 and r["jv"]["need"] == 2, r)
+r = api({"init": init_for(4030), "act": "jvotes", "sid": st46, "mid": m2_["id"]})
+check("app: pilots cannot see votes before the decision", not r["ok"], r)
+s46 = S()["stages"][st46]; mm2 = bot.mget(s46, m2_["id"])
+check("a judge of the pair sees others' votes only after own vote", bot.jvotes(s46, mm2, 12)["hidden"] and not bot.jvotes(s46, mm2, 12)["votes"]
+      and not bot.jvotes(s46, mm2, 11)["hidden"] and "увидишь их после своего голоса" in bot.jvotes_line(bot.jvotes(s46, mm2, 12)))
+pm2 = next(x for x in next(x for x in bot.public_data()["stages"] if x["id"] == st46)["matches"] if x["id"] == m2_["id"])
+check("public data still has no votes before the decision", pm2["judging"] and all(t_["res"] is not None for t_ in pm2["tries"]))
+tap(12, f"jv:{st46}:{m2_['id']}:1:a")
+L2 = bot.mget(S()["stages"][st46], m2_["id"])["l"]
+tap(L2, f"pr:{st46}:{m2_['id']}"); dm(L2, "Снова не согласен")
+tap(13, f"pv:{st46}:{m2_['id']}:flip")
+c = tap(2, f"sa:{st46}:live")
+check("organizer sees pending protest votes", "Протесты на рассмотрении" in texts(c) and f"{bot.nick(13)} — поменять" in texts(c), texts(c))
+r = api({"init": init_for(2), "act": "jvotes", "sid": st46, "mid": m2_["id"]})
+check("app: protest votes for organizer", r["ok"] and r["jv"]["kind"] == "protest" and r["jv"]["votes"][0][1] == "поменять", r)
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)

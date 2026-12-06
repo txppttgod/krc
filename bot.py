@@ -1423,20 +1423,54 @@ def readiness(st):
     return "Готовность:\n" + "\n".join(rows)
 
 
+def jvotes(st, m, viewer=None):
+    # голоса судей до окончательного решения — только организаторам; судье этой пары — после его собственного голоса
+    t = try_open(m) if m and not m["done"] else None
+    pr = m.get("protest") if m and m["done"] else None
+    if t:
+        kind, votes, name, why = "pair", t["votes"], (lambda v: choice_name(m, v)), t.get("why", {})
+    elif pr and pr.get("res") is None:
+        kind, votes, name, why = "protest", pr["votes"], (lambda v: PR_VOTES.get(v, v)), {}
+    else:
+        return None
+    js = eligible(st, m)
+    hidden = viewer in js and str(viewer) not in votes
+    return {"kind": kind, "hidden": hidden, "n": len(votes), "need": 1 if st["jn"] == 1 else min(2, max(1, len(js))),
+            "votes": [] if hidden else [[nick(int(j)), name(v), REASONS.get(why.get(j), "")] for j, v in votes.items()],
+            "wait": [nick(j) for j in js if str(j) not in votes]}
+
+
+def jvotes_line(jv):
+    if not jv:
+        return ""
+    if jv["hidden"]:
+        return f"🗳 голосов {jv['n']} — увидишь их после своего голоса"
+    return ("🗳 " + " · ".join(f"{j} — {v}" + (f" ({w})" if w else "") for j, v, w in jv["votes"])) if jv["votes"] else ""
+
+
 def live_panel(uid, st):
     # организатору: где сейчас застрял этап
     open_m = [m for m in st["matches"] if m["open"] and not m["done"]]
     done = sum(1 for m in st["matches"] if m["done"] and not m["bye"])
     total = sum(1 for m in st["matches"] if not m["bye"])
-    lines, rows = [], []
+    lines, rows, plines = [], [], []
     for m in open_m[:20]:
         kind, status = pair_status(st, m)
-        lines.append(f"• {m['name']}: {nick(m['pa'])} vs {nick(m['pb'])}\n  {status}")
+        jl = jvotes_line(jvotes(st, m, uid)) if kind == "judge" else ""
+        lines.append(f"• {m['name']}: {nick(m['pa'])} vs {nick(m['pb'])}\n  {status}" + (f"\n  {jl}" if jl else ""))
         rows.append([b(f"🔔 {m['name']}", f"nd:{st['id']}:{m['id']}"),
                      b("🛠 Итог вручную", f"sa:{st['id']}:man")])
+    for m in [x for x in st["matches"] if x["done"] and x.get("protest") and x["protest"].get("res") is None][:10]:
+        jv = jvotes(st, m, uid)
+        jl = jvotes_line(jv)
+        plines.append(f"• {m['name']}: {nick(m['pa'])} vs {nick(m['pb'])} · протест {nick(m['protest']['by'])}\n"
+                      f"  голосов {jv['n']}/{jv['need']}" + (f" · ждём: {', '.join(jv['wait'])}" if jv["wait"] else "")
+                      + (f"\n  {jl}" if jl else ""))
     head = f"📡 {sname(st)} · сейчас\nРешено пар: {done} из {total}\n\n"
     txt = head + ("\n".join(lines) if lines else "Открытых пар нет.") + \
-        ("\n\n🔔 — напомнить: пилотам, если ждём видео; судьям, если пара у них (пришлю им её ещё раз)." if lines else "")
+        (("\n\n📣 Протесты на рассмотрении:\n" + "\n".join(plines)) if plines else "") + \
+        ("\n\n🔔 — напомнить: пилотам, если ждём видео; судьям, если пара у них (пришлю им её ещё раз)." if lines else "") + \
+        ("\n🗳 — голоса судей до решения: их видят только организаторы." if "🗳" in "".join(lines + plines) else "")
     send(uid, txt[:4000], kb(rows[:20] + [[b("🔄 Обновить", f"sa:{st['id']}:live"), b("⬅️ К этапу", f"sm:{st['id']}")]]))
 
 
@@ -5052,6 +5086,14 @@ def app_api(req):
     if req.get("act") == "pick":
         remember(u)  # имя для таблицы прогнозистов
         return pick(uid, req.get("sid"), req.get("mid"), req.get("side"))
+    if req.get("act") == "jvotes":  # голоса судей до решения — только организаторам
+        if not is_org(uid):
+            return {"ok": False, "error": "Голоса судей до решения видят только организаторы"}
+        st = S["stages"].get(str(req.get("sid")))
+        m = mget(st, req.get("mid")) if st else None
+        if not m:
+            return {"ok": False, "error": "Пары нет"}
+        return {"ok": True, "jv": jvotes(st, m, uid)}
     if not is_org(uid):
         return {"ok": False, "error": "Править сетку могут только организаторы"}
     st = S["stages"].get(str(req.get("sid")))

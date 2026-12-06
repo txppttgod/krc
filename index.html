@@ -1380,6 +1380,7 @@ function openMatch(sid, mid) {
   if (m.tries.length) h += link('Видео заездов в Телеграме', `w_${st.id}_${m.id}`, 'btn ghost');
   if (ME.org && st.state !== 'draft') {
     h += `<h3>Организатор</h3>`;
+    if (m.judging || (m.protest && !m.protest.res)) h += `<div id="jvBox" class="card" style="padding:10px 14px;margin-bottom:8px"><span class="note">Загружаю голоса судей…</span></div>`;
     if (m.live && !m.done) h += `<button class="btn small" onclick="act('win','${sid}','${mid}','a')">Победил ${nm(m.a)}</button><button class="btn small" onclick="act('win','${sid}','${mid}','b')">Победил ${nm(m.b)}</button>`;
     if (m.done && !m.bye) h += `<div class="note" style="margin:4px 0 6px">Отменить решение судей:</div>
       <button class="btn small" style="background:var(--card2)" onclick="act('reset','${sid}','${mid}')">↩️ Перезаезд</button>`
@@ -1397,6 +1398,20 @@ function openMatch(sid, mid) {
   h += `<button class="btn ghost" onclick="closeSheet()">Закрыть</button>`;
   document.getElementById('sheetBody').innerHTML = h;
   document.getElementById('sheet').classList.add('open');
+  if (ME.org && st.state !== 'draft' && (m.judging || (m.protest && !m.protest.res))) loadJV(sid, mid);
+}
+async function loadJV(sid, mid) {
+  // голоса судей до решения: бот отдаёт их только организаторам
+  let r = null;
+  try { r = await api({ act: 'jvotes', sid, mid }); } catch (e) {}
+  const el = document.getElementById('jvBox');
+  if (!el || !sheetMatch || sheetMatch[0] !== sid || sheetMatch[1] !== mid) return;
+  const jv = r && r.ok ? r.jv : null;
+  if (!jv) { el.innerHTML = `<span class="note">${r && !r.ok ? esc(r.error || 'Не получилось') : r ? 'Решение уже принято — обнови приложение.' : 'Бот не ответил.'}</span>`; return; }
+  el.innerHTML = `<div class="note" style="margin-bottom:6px">${jv.kind === 'protest' ? 'Протест' : 'Заезд'} у судей · голосов ${jv.n} из ${jv.need} нужных · видят только организаторы</div>`
+    + (jv.hidden ? '<div class="note">Ты судья этой пары — голоса остальных увидишь после своего голоса.</div>'
+      : jv.votes.map(([j, v, w]) => `<div class="vote"><span>${esc(j)}</span><b>${esc(v)}</b></div>${w ? `<div class="note" style="margin:-2px 0 6px 24px">— ${esc(w)}</div>` : ''}`).join('') || '<div class="note">Голосов пока нет.</div>')
+    + (jv.wait.length ? `<div class="note" style="margin-top:6px">Ждём: ${jv.wait.map(esc).join(', ')}</div>` : '');
 }
 function closeSheet() { document.getElementById('sheet').classList.remove('open'); sheetMatch = null; }
 async function act(a, sid, mid, side) {
