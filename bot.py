@@ -38,6 +38,7 @@ JUDGE_REMIND_MIN = 15
 JUDGE_ESCALATE_MIN = 30  # столько ждём решения, потом пишем организаторам
 DL_OPTS = [0, 30, 60, 120]   # дедлайн на пару, мин (0 — без дедлайна), выбирает организатор
 PW_OPTS = [0, 10, 30]        # окно для протеста после решения судей, мин (0 — без протестов)
+CAR_REQ_DEFAULT = True       # новые этапы просят фото машины при записи (выключается в настройках этапа)
 FAN_HOURS = 48               # сколько часов после этапа зрители голосуют за пару этапа
 # Очки за итоговое место на этапе (по образцу Formula Drift): [до какого места, очки]
 POINTS = [[1, 100], [2, 88], [3, 76], [4, 64], [8, 48], [16, 32], [32, 16], [64, 8]]
@@ -1166,7 +1167,7 @@ def new_stage(d):
     st = {"id": sid, "n": int(sid), "title": d["title"], "date": d.get("date", ""), "size": d["size"], "de": d["de"],
           "qual": d["qual"], "jn": d["jn"], "judges": [], "state": "draft", "reg": [], "qruns": {}, "seeds": [],
           "matches": [], "tz": {}, "places": {}, "pts": {}, "created": int(time.time()), "dl": d.get("dl", 0),
-          "pw": d.get("pw", 0), "season": cur_season(), "test": d.get("test", False), "appr": d.get("appr", False),
+          "pw": d.get("pw", 0), "season": cur_season(), "test": d.get("test", False), "appr": d.get("appr", False), "car": d.get("car", False),
           "pend": [], "dsq": {}, "sched": "", "fans": {}, "start": d.get("start"), "cls": d.get("cls", "proam"), "track": d.get("track") or ""}
     S["stages"][sid] = st
     return st
@@ -1417,6 +1418,11 @@ def readiness(st):
                                                              if left < 3 * 3600 else ""))
     else:
         rows.append("📅 Время старта не задано — без него не будет напоминаний (⚙️ Настройки → 📅 Дата)")
+    if st.get("car"):
+        nocar = [x for x in st["reg"] if not car_of(st, x) and not is_bot(x)]
+        rows.append(("⚠️" if nocar else "✅") + f" Фото машин: {len(st['reg']) - len(nocar)} из {len(st['reg'])}"
+                    + (" — нет у: " + ", ".join(nick(x) for x in nocar[:6]) + (f" и ещё {len(nocar) - 6}" if len(nocar) > 6 else "")
+                       + " (кнопка «🚗 напомнить» в меню этапа)" if nocar else ""))
     notok = [x for x in st["reg"] if car_check((pilot(x) or {}).get("spec"))[0] != "ok"]
     if notok:
         rows.append(f"⚠️ Машина не проверена или не по регламенту: {len(notok)} (список — «👥 Участники»)")
@@ -1596,15 +1602,18 @@ def upload_video(uid, st, m, file_id, vu=None):
         return
     up["v"].append({"f": file_id, "lead": None, "u": vu or file_id})
     if len(up["v"]) == 1:
-        send(uid, f"🎥 Видео 1 получено. Кто в нём ведёт?",
-             kb([[b(f"Ведёт {side_name(m, 'a')}", "up:lead:a"), b(f"Ведёт {side_name(m, 'b')}", "up:lead:b")]]))
+        cars = send_cars(uid, st, m)
+        send(uid, "🎥 Видео 1 получено. Кто в нём ведёт?" + (" Сверься с машинами выше." if cars else ""),
+             kb([[b(f"Ведёт {side_name(m, 'a')}{car_label(st, m['pa'])}", "up:lead:a")],
+                 [b(f"Ведёт {side_name(m, 'b')}{car_label(st, m['pb'])}", "up:lead:b")]]))
     elif up["v"][0]["lead"]:
         up["v"][1]["lead"] = "b" if up["v"][0]["lead"] == "a" else "a"
-        send(uid, up_text(m, up), up_kb(up))
+        send(uid, up_text(m, up, st), up_kb(up))
 
 
-def up_text(m, up):
-    return ("Готово к отправке:\n" + "\n".join(f"Видео {i + 1} — ведёт {side_name(m, v['lead'])}" for i, v in enumerate(up["v"]))
+def up_text(m, up, st=None):
+    return ("Готово к отправке:\n" + "\n".join(f"Видео {i + 1} — ведёт {side_name(m, v['lead'])}"
+                                                + car_label(st, m["pa"] if v["lead"] == "a" else m["pb"]) for i, v in enumerate(up["v"]))
             + "\n\nОтправить судьям?")
 
 
@@ -1624,10 +1633,11 @@ def upload_cb(cq, act, arg):
         up["v"][0]["lead"] = arg
         if len(up["v"]) == 2:
             up["v"][1]["lead"] = "b" if arg == "a" else "a"
-            send(uid, up_text(m, up), up_kb(up))
+            send(uid, up_text(m, up, st), up_kb(up))
         else:
             other = "b" if arg == "a" else "a"
-            send(uid, f"Принято. Теперь пришли второе видео — где ведёт {side_name(m, other)}.")
+            send(uid, f"Принято. Теперь пришли второе видео — где ведёт {side_name(m, other)}"
+                      f"{car_label(st, m['pa'] if other == 'a' else m['pb'])}.")
         return answer(cq)
     if act == "redo":
         user(uid).pop("up", None)
@@ -1688,11 +1698,14 @@ def to_judges(st, m, t):
 
 def send_pair(st, m, t, j):
     ti = m["tries"].index(t)
+    cars = send_cars(j, st, m)
     api("sendMediaGroup", {"chat_id": j, "media": [
-        {"type": "video", "media": t["v"][0], "caption": f"Заезд 1 — ведёт {side_name(m, 'a')}"},
-        {"type": "video", "media": t["v"][1], "caption": f"Заезд 2 — ведёт {side_name(m, 'b')}"}]})
+        {"type": "video", "media": t["v"][0], "caption": f"Заезд 1 — ведёт {side_name(m, 'a')}{car_label(st, m['pa'])}"},
+        {"type": "video", "media": t["v"][1], "caption": f"Заезд 2 — ведёт {side_name(m, 'b')}{car_label(st, m['pb'])}"}]})
     t["jm"][str(j)] = send(j, vote_text(st, m, ti) + (f"\n\nТвой голос: {choice_name(m, t['votes'][str(j)])} ✔"
-                                                       if str(j) in t["votes"] else ""),
+                                                       if str(j) in t["votes"] else
+                                                       "\n\n🚗 Сверь машины в видео с фото выше. Если подписи перепутаны — «🚫 Не принять заезд»."
+                                                       if cars else ""),
                            None if str(j) in t["votes"] else vote_kb(st, m, ti))
 
 
@@ -1794,8 +1807,8 @@ def vote_text(st, m, ti):
 
 
 def vote_kb(st, m, ti):
-    row = [b(f"🏁 {side_name(m, 'a')}", f"jv:{st['id']}:{m['id']}:{ti}:a"),
-           b(f"🏁 {side_name(m, 'b')}", f"jv:{st['id']}:{m['id']}:{ti}:b")]
+    row = [b(f"🏁 {side_name(m, 'a')}{car_label(st, m['pa'])}", f"jv:{st['id']}:{m['id']}:{ti}:a"),
+           b(f"🏁 {side_name(m, 'b')}{car_label(st, m['pb'])}", f"jv:{st['id']}:{m['id']}:{ti}:b")]
     return kb([row, [b("🔁 OMT — перезаезд", f"jv:{st['id']}:{m['id']}:{ti}:omt")] if m["omt"] < OMT_MAX else None,
                [b("🚫 Не принять заезд", f"jx:{st['id']}:{m['id']}:{ti}")]])
 
@@ -2733,7 +2746,7 @@ def public_data():
         stages.append({"id": st["id"], "n": st["n"], "title": st["title"], "date": st.get("date", ""), "track": st.get("track", ""), "state": st["state"],
                        "size": st["size"], "de": st["de"], "qual": st["qual"], "jn": st["jn"], "dl": st.get("dl", 0),
                        "pw": st.get("pw", 0), "season": st.get("season", 1), "test": st.get("test", False),
-                       "appr": st.get("appr", False), "closed": bool(st.get("closed")),
+                       "appr": st.get("appr", False), "closed": bool(st.get("closed")), "car": bool(st.get("car")),
                        "pend_n": len(st.get("pend", [])), "grow": next_size(st) if reserve_open(st) else 0,
                        "wait": [pub_pilot(u) for u in st.get("wait", [])],
                        "days": [{"top": x["top"], "start": x.get("start"), "open": st["state"] == "run" and i + 1 <= st.get("dayn", 0)}
@@ -2871,6 +2884,9 @@ def stages_menu(uid):
     for st in sts[-8:]:
         if st["state"] == "reg" and reg_button(uid, st):
             rows.append([reg_button(uid, st)])
+        if st.get("car") and st["state"] in ("reg", "qual", "run") and (uid in st["reg"] or uid in st.get("wait", []) or uid in st.get("pend", [])):
+            c_ = car_of(st, uid)
+            rows.append([b(f"🚗 Машина · {st['title']}: " + ((c_.get("name") or "фото есть") if c_ else "пришли фото"), f"rgcar:{st['id']}:new")])
         if st["tz"]:
             rows.append([b(f"📋 ТЗ · {st['title']}", f"tzm:{st['id']}")])
     c = next((x for x in S["clubs"].values() if x["leader"] == uid), None)
@@ -2993,8 +3009,79 @@ def skipped_judges(res):
     return f", судьи этапа не записаны: {n}" if n else ""
 
 
-def register(uid, sid, quiet=False):
+def car_of(st, uid):
+    return (st.get("cars") or {}).get(str(uid)) if st else None
+
+
+def car_label(st, uid):
+    c = car_of(st, uid)
+    return f" · {c['name']}" if c and c.get("name") else ""
+
+
+def last_car(uid, st=None):
+    # машина с последнего этапа, на который пилот её присылал
+    for x in sorted(S["stages"].values(), key=lambda x: -x["n"]):
+        if x is not st and (x.get("cars") or {}).get(str(uid)):
+            return x["cars"][str(uid)]
+    return None
+
+
+def send_cars(chat, st, m):
+    # фото машин обоих пилотов на этот этап — чтобы не перепутать, кто ведёт в каком видео
+    media = [{"type": "photo", "media": c["ph"], "caption": f"🚗 {nick(x)}" + (f" — {c['name']}" if c.get("name") else "")}
+             for x in (m["pa"], m["pb"]) for c in [car_of(st, x)] if c and c.get("ph")]
+    if len(media) == 2:
+        api("sendMediaGroup", {"chat_id": chat, "media": media})
+    elif media:
+        api("sendPhoto", {"chat_id": chat, "photo": media[0]["media"], "caption": media[0]["caption"]})
+    return len(media)
+
+
+def ask_car(uid, st, head="", grab=True):
+    # grab=False — просят другие (организатор, капитан клуба): если пилот сейчас что-то вводит (причину протеста,
+    # очки квалификации…), не перебиваем — фото он пришлёт по кнопке
+    u = user(uid)
+    later = not grab and u.get("aw") and not u["aw"].startswith("car:")
+    if not later:
+        u["aw"] = f"car:{st['id']}"
+    last = last_car(uid, st)
+    rows = ([[b("📷 Прислать фото", f"rgcar:{st['id']}:new")]] if later else []) + \
+        ([[b("🚗 Та же, что в прошлый раз" + (f": {last['name']}" if last.get("name") else ""), f"rgcar:{st['id']}:last")]] if last else [])
+    send(uid, head + f"🚗 {sname(st)}: на какой машине поедешь?\n" + ("Нажми «📷 Прислать фото» и пришли фото машины" if later else "Пришли фото машины")
+         + " — судьи увидят его рядом с видео и не перепутают, кто ведёт в каком заезде. Модель можно написать в подписи к фото, "
+         "например «BMW E36»." + ("" if later else " Отмена — /cancel."), kb(rows) if rows else None)
+
+
+def ask_cars(st, uids, head="", me=None):
+    # записали другие (капитан клуба, организатор) — просим фото машины, если этап его требует; me — тот, кто записывал
+    if not st or not st.get("car"):
+        return
+    for x in uids:
+        if not car_of(st, x) and not is_bot(x) and (x in st["reg"] or x in st.get("wait", [])):
+            ask_car(x, st, "" if x == me else head, grab=x == me)
+
+
+def stage_car_set(uid, st, car):
+    st.setdefault("cars", {})[str(uid)] = car
+    done = f"🚗 Машина на {sname(st)} сохранена" + (f": {car['name']}" if car.get("name") else "") + "."
+    if uid in st["reg"] or uid in st.get("wait", []) or uid in st.get("pend", []):
+        return send(uid, done + " Её увидят судьи рядом с видео.")
+    return send(uid, done + "\n" + register(uid, st["id"]))
+
+
+def reg_start(uid, sid, cq=None):
+    # «Участвую»: если этап просит фото машины — сначала оно, потом запись
     st = S["stages"].get(sid)
+    if st and st.get("car") and not car_of(st, uid) and uid not in st.get("pend", []) and not reg_refusal(uid, st):
+        if cq:
+            answer(cq)
+        return ask_car(uid, st)
+    res = register(uid, sid)
+    return answer(cq, res, True) if cq else send(uid, res)
+
+
+def reg_refusal(uid, st, quiet=False):
+    # почему записаться нельзя; None — можно
     if not pilot(uid):
         return "Сначала стань пилотом: /menu → «Стать пилотом»."
     if not st or st["state"] != "reg" or (st.get("closed") and quiet != "approved"):
@@ -3012,6 +3099,14 @@ def register(uid, sid, quiet=False):
     if c and len(club_on_stage(st, c["id"], uid)) >= CLUB_MAX:
         return (f"От клуба {c['name']} на {sname(st)} уже записано {CLUB_MAX} пилотов — это максимум для клуба на этапе. "
                 "Место освободится, если кто-то из них выйдет.")
+    return None
+
+
+def register(uid, sid, quiet=False):
+    st = S["stages"].get(sid)
+    why = reg_refusal(uid, st, quiet)
+    if why:
+        return why
     full = is_full(st)
     if st.get("appr") and not quiet == "approved":
         if uid in st["pend"]:
@@ -3206,6 +3301,7 @@ def draft_text(d):
             + f"\nСудей: {d['jn']}\nДедлайн на пару: {str(d.get('dl', 0)) + ' мин' if d.get('dl') else 'нет'}"
             + f"\nПротесты: {'в течение ' + str(d.get('pw', 0)) + ' мин после решения' if d.get('pw') else 'нет'}"
             + f"\nЗаявки: {'одобряет организатор' if d.get('appr') else 'сразу в списке'}"
+            + f"\nФото машины при записи: {'да — судьи увидят машины рядом с видео' if d.get('car') else 'нет'}"
             + (f"\nКласс для квалификации: {cls_text(CLASSES.get(d.get('cls') or 'proam'))}" if d.get("qual") else "")
             + ("\n🧪 Тестовый этап — очки не начисляются." if d.get("test") else "") + "\nЗаезд за 3-е место есть всегда.")
 
@@ -3217,6 +3313,7 @@ def draft_kb(d):
                 b(f"Протесты: {str(d.get('pw', 0)) + ' мин' if d.get('pw') else 'нет'}", "sd:pw")],
                [b(f"Заявки: {'с одобрением' if d.get('appr') else 'сразу'}", "sd:appr"),
                 b(f"Тест: {'да' if d.get('test') else 'нет'}", "sd:test")],
+               [b(f"🚗 Фото машины при записи: {'да' if d.get('car') else 'нет'}", "sd:car")],
                [b(f"Класс: {CLASSES.get(d.get('cls') or 'proam')[0]}", "sd:cls")] if d.get("qual") else None,
                [b("✏️ Название", "sd:title"), b("📅 Дата", "sd:date"), b("🛣 Трасса", "sd:track")],
                [b("✅ Сохранить" if d.get("edit") else "✅ Создать", "sd:ok"), b("✖️ Отмена", "sd:no")]])
@@ -3259,6 +3356,9 @@ def stage_menu(uid, st):
         rows.append(live_row(st))
     if st.get("pend"):
         rows.append([b(f"📝 Заявки ({len(st['pend'])})", f"sa:{sid}:pend")])
+    nocar = [x for x in st["reg"] if not car_of(st, x) and not is_bot(x)] if st.get("car") and s in ("reg", "qual", "run") else []
+    if nocar:
+        rows.append([b(f"🚗 Нет фото машины: {len(nocar)} — напомнить", f"sa:{sid}:carask")])
     if s in ("draft", "reg", "qual", "run"):
         rows.append([b("🕒 Расписание", f"sa:{sid}:sched"), b("⛔ Дисквалификация", f"sa:{sid}:dsql")] if s != "draft" else
                     [b("🕒 Расписание", f"sa:{sid}:sched")])
@@ -3826,6 +3926,17 @@ def handle(msg):
         return send(uid, "Отменено.")
     aw = u.get("aw", "")
     # фото и видео, которых ждём от организатора
+    if aw.startswith("car:"):  # фото машины на этап
+        st_ = S["stages"].get(aw.split(":")[1])
+        if not st_:
+            u.pop("aw", None)
+        elif msg.get("photo"):
+            u.pop("aw", None)
+            return stage_car_set(uid, st_, {"ph": msg["photo"][-1]["file_id"], "name": (msg.get("caption") or "").strip()[:40]})
+        elif ((msg.get("document") or {}).get("mime_type") or "").startswith("image/"):
+            return send(uid, "Пришли картинкой, а не файлом — так судьи увидят фото рядом с видео.")
+        elif text and not text.startswith("/"):
+            return send(uid, "Нужна именно фотография машины. Модель можно написать в подписи к фото. Отмена — /cancel.")
     if aw == "pphoto" and msg.get("photo") and pilot(uid):
         u.pop("aw", None)
         pilot(uid)["photo"] = {"k": f"p{next_id('img')}", "f": msg["photo"][-1]["file_id"]}
@@ -3928,13 +4039,14 @@ def deep_start(uid, arg):
     if parts[0] == "tz" and len(parts) == 3 and parts[1] in S["stages"]:
         return send_tz(uid, S["stages"][parts[1]], parts[2])
     if parts[0] == "rg" and len(parts) == 2:
-        return send(uid, register(uid, parts[1]))
+        return reg_start(uid, parts[1])
     if parts[0] == "w" and len(parts) == 3 and parts[1] in S["stages"]:
         st = S["stages"][parts[1]]
         m = mget(st, parts[2])
         done = [t for t in (m["tries"] if m else []) if t["res"] in ("a", "b", "omt")]
         if not done:
             return send(uid, "Видео этой пары пока нет.")
+        send_cars(uid, st, m)
         for i, t in enumerate(done):
             api("sendMediaGroup", {"chat_id": uid, "media": [
                 {"type": "video", "media": t["v"][0], "caption": f"{m['name']} · попытка {i + 1}: ведёт {side_name(m, 'a')}"},
@@ -3990,10 +4102,23 @@ def handle_cb(cq):
             return duel_menu(uid)
         return {"stages": stages_menu, "club": club_menu, "help": lambda x: send(x, HELP),
                 "org": lambda x: org_menu(x) if is_org(x) else None}.get(p[1], home)(uid)
+    if k == "rgcar":  # машина на этап: та же, что в прошлый раз, или новое фото
+        st = S["stages"].get(p[1])
+        if not st or st["state"] not in ("reg", "qual", "run"):
+            return answer(cq, "Этот этап уже закончился.", True)
+        if len(p) > 2 and p[2] == "last":
+            last = last_car(uid, st)
+            if not last:
+                return answer(cq, "Прошлой машины нет — пришли фото.", True)
+            user(uid).pop("aw", None)
+            answer(cq)
+            return stage_car_set(uid, st, dict(last))
+        answer(cq)
+        return ask_car(uid, st)
     if k in ("rg", "ul"):
         st = S["stages"].get(p[1])
         if k == "rg":
-            return answer(cq, register(uid, p[1]), True)
+            return reg_start(uid, p[1], cq)
         if st and st["state"] == "reg" and uid in st.get("wait", []):
             st["wait"].remove(uid)
             return answer(cq, "Ты вышел из запаса.", True)
@@ -4014,6 +4139,7 @@ def handle_cb(cq):
             user(uid).setdefault("rgsel", {}).pop(p[1], None)
             return club_pick(uid, p[1])
         res = [register(u, p[1], quiet=False) for u in c["members"]]
+        ask_cars(S["stages"].get(p[1]), c["members"], "👥 Капитан клуба записал тебя на этап.\n", me=uid)
         n_ok, n_pend = sum(r.startswith('✅') for r in res), sum(r.startswith('📝') for r in res)
         return answer(cq, f"Записано из клуба: {n_ok}" + (f", заявок организаторам: {n_pend}" if n_pend else "") + skipped_judges(res), True)
     if k == "rgs":
@@ -4025,6 +4151,7 @@ def handle_cb(cq):
         mid = (cq.get("message") or {}).get("message_id")
         if p[2] == "go":
             res = [register(u, p[1], quiet=False) for u in sel if u not in st["reg"] and u not in st.get("pend", [])]
+            ask_cars(st, sel, "👥 Капитан клуба записал тебя на этап.\n", me=uid)
             user(uid)["rgsel"].pop(p[1], None)
             n_ok, n_pend = sum(r.startswith('✅') for r in res), sum(r.startswith('📝') for r in res)
             answer(cq, f"Записано: {n_ok}" + (f", заявок организаторам: {n_pend}" if n_pend else "") + skipped_judges(res), True)
@@ -4344,7 +4471,7 @@ def org_cb(cq, uid, p):
         return answer(cq, "Отказано.")
     if k == "st":
         u["draft"] = {"title": f"Этап {S['seq'].get('stage', 0) + 1}", "date": "", "size": 32, "de": False, "qual": True, "jn": 3, "dl": 0, "pw": 0,
-                      "test": False, "appr": False, "cls": "proam", "track": ""}
+                      "test": False, "appr": False, "cls": "proam", "track": "", "car": CAR_REQ_DEFAULT}
         answer(cq)
         return send(uid, draft_text(u["draft"]), draft_kb(u["draft"]))
     if k == "sd":
@@ -4362,7 +4489,7 @@ def org_cb(cq, uid, p):
             d["dl"] = DL_OPTS[(DL_OPTS.index(d.get("dl", 0)) + 1) % len(DL_OPTS)]
         elif act == "pw":
             d["pw"] = PW_OPTS[(PW_OPTS.index(d.get("pw", 0)) + 1) % len(PW_OPTS)]
-        elif act in ("test", "appr"):
+        elif act in ("test", "appr", "car"):
             d[act] = not d.get(act)
         elif act == "cls":
             order = list(CLASSES)
@@ -4384,7 +4511,7 @@ def org_cb(cq, uid, p):
                     return answer(cq, "Этап уже начался — время на заезд и протесты меняются в меню этапа: кнопки ⏳ и 📣.", True)
                 if d.get("start") != st.get("start"):
                     st["rem"] = {}  # время старта поменялось — напоминания пойдут заново
-                st.update({x: d.get(x) for x in ("title", "date", "size", "de", "qual", "jn", "dl", "pw", "test", "appr", "start", "cls")})
+                st.update({x: d.get(x) for x in ("title", "date", "size", "de", "qual", "jn", "dl", "pw", "test", "appr", "start", "cls", "car")})
                 old_track, st["track"] = st.get("track", ""), d.get("track") or ""
                 log(uid, f"{st['title']}: изменены настройки")
                 if st["state"] == "reg":
@@ -4487,6 +4614,7 @@ def org_cb(cq, uid, p):
             res = register(x, st["id"], quiet="approved")
             st["pend"].remove(x)
             send(x, ("✅ Заявка принята! " if res.startswith("✅") else "✅ Заявка принята. " if res.startswith("🪑") else "") + res)
+            ask_cars(st, [x])
             if res.startswith("🪑"):
                 return answer(cq, f"{nick(x)} — в запасе №{st['wait'].index(x) + 1}: займёт место, если кто-то выйдет.", True)
             if res.startswith("✅"):
@@ -4712,10 +4840,16 @@ def stage_action(cq, uid, st, act, extra):
             return live_settings(uid, st)
         if s not in ("draft", "reg"):
             return answer(cq, "Этап уже завершён.", True)
-        user(uid)["draft"] = {x: st.get(x, 0) for x in ("title", "date", "size", "de", "qual", "jn", "dl", "pw", "test", "appr")} | \
+        user(uid)["draft"] = {x: st.get(x, 0) for x in ("title", "date", "size", "de", "qual", "jn", "dl", "pw", "test", "appr", "car")} | \
             {"edit": st["id"], "start": st.get("start"), "cls": st.get("cls", "proam"), "track": st.get("track", "")}
         answer(cq)
         return send(uid, draft_text(user(uid)["draft"]), draft_kb(user(uid)["draft"]))
+    if act == "carask" and s in ("reg", "qual", "run"):
+        nocar = [x for x in st["reg"] if not car_of(st, x) and not is_bot(x)]
+        for x in nocar:
+            ask_car(x, st, "🔔 Организатор просит: ", grab=False)
+        answer(cq, f"Попросил прислать фото машины: {len(nocar)}", True)
+        return stage_menu(uid, st)
     if act == "dlm" and s != "done":
         answer(cq)
         opts = [15, 20, 30, 45, 60, 90, 120, 0]
@@ -4929,6 +5063,7 @@ def stage_action(cq, uid, st, act, extra):
             st["pend"].remove(x)
             took.append(x)
             send(x, f"⤴️ Сетку расширили до топ-{nx} — заявка принята! {res}")
+            ask_cars(st, [x])
             for kind in ("q", "b"):
                 if st["tz"].get(kind):
                     send_tz(x, st, kind)

@@ -888,7 +888,8 @@ function regBlock(st) {
   if ((ME.jst || []).includes(st.id)) return '<div class="note" style="margin-top:10px">Ты судья этого этапа — судить и ехать на одном этапе нельзя</div>';
   if (st.closed) return '<div class="note" style="margin-top:10px">Регистрация закрыта — скоро сетка</div>';
   if (full) return link(st.appr ? 'Подать заявку в запас' : 'Записаться в запас', 'rg_' + st.id) + `<div class="note" style="margin-top:6px">Топ-${st.size} набран. В запасе ${wait.length}: если кто-то выйдет, место займёт следующий по очереди.${grow}</div>`;
-  return link(st.appr ? 'Подать заявку на этап' : 'Записаться на этап', 'rg_' + st.id) + '<div class="note" style="margin-top:6px">Соло или в составе клуба — одна кнопка для всех</div>';
+  return link(st.appr ? 'Подать заявку на этап' : 'Записаться на этап', 'rg_' + st.id) + '<div class="note" style="margin-top:6px">Соло или в составе клуба — одна кнопка для всех</div>'
+    + (st.car ? '<div class="note" style="margin-top:4px">Бот попросит фото машины, на которой поедешь, — его увидят судьи рядом с видео.</div>' : '');
 }
 const link = (text, arg, cls = 'btn') => `<a class="${cls}" href="#" onclick="openTg('${tme(arg)}');return false">${text}</a>`;
 

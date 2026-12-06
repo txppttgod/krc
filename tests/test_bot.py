@@ -79,6 +79,7 @@ BOT_PY = "bot.py" if os.path.exists("bot.py") else os.path.join(os.path.dirname(
 bot = types.ModuleType("bot")
 bot.__file__ = os.path.abspath(BOT_PY)
 exec(compile(open(BOT_PY, encoding="utf-8").read(), "bot.py", "exec"), bot.__dict__)
+bot.CAR_REQ_DEFAULT = False  # фото машины при записи проверяет отдельный блок в конце
 
 checks = []
 mid = [100]
@@ -2056,6 +2057,79 @@ c = tap(2, f"sa:{st46}:live")
 check("organizer sees pending protest votes", "Протесты на рассмотрении" in texts(c) and f"{bot.nick(13)} — поменять" in texts(c), texts(c))
 r = api({"init": init_for(2), "act": "jvotes", "sid": st46, "mid": m2_["id"]})
 check("app: protest votes for organizer", r["ok"] and r["jv"]["kind"] == "protest" and r["jv"]["votes"][0][1] == "поменять", r)
+# ---------- фото машины при записи на этап ----------
+bot.load_state()
+for k_, x_ in bot.S["stages"].items():
+    if x_["state"] in ("qual", "run", "reg"):
+        x_["state"] = "done" if x_["state"] != "reg" else "draft"
+bot.S["stages"][st46].setdefault("cars", {})["4032"] = {"ph": "car32old", "name": "Silvia S15"}  # машина с прошлого этапа
+bot.save_state()
+bot.CAR_REQ_DEFAULT = True
+c = tap(2, "st:new"); check("new stage asks for a car photo by default", "sd:car" in btns(c) and "Фото машины при записи: да" in texts(c), texts(c))
+tap(2, "sd:qual"); tap(2, "sd:pw"); tap(2, "sd:ok"); st47 = max(S()["stages"], key=int)
+bot.CAR_REQ_DEFAULT = False
+check("stage keeps the car photo setting", S()["stages"][st47].get("car") is True)
+for j in (11, 12, 13):
+    tap(2, f"sj:{st47}:add"); dm(2, f"@user{j}")
+tap(2, f"sa:{st47}:open")
+c = tap(4030, f"rg:{st47}")
+check("sign-up asks for the car photo first", 4030 not in S()["stages"][st47]["reg"] and "на какой машине поедешь" in texts(c), texts(c))
+c = dm(4030, "BMW E36"); check("text instead of a photo -> asks for a photo", "Нужна именно фотография" in texts(c) and 4030 not in S()["stages"][st47]["reg"])
+c = dm(4030, photo=[{"file_id": "car30s"}, {"file_id": "car30"}], caption="BMW E36"); s47 = S()["stages"][st47]
+check("car photo saved, pilot registered", 4030 in s47["reg"] and s47["cars"]["4030"] == {"ph": "car30", "name": "BMW E36"}
+      and "Ты записан" in texts(c), texts(c))
+c = dm(4031, f"/start rg_{st47}")
+check("sign-up from the app link asks for the car too", "на какой машине поедешь" in texts(c) and 4031 not in S()["stages"][st47]["reg"], texts(c))
+dm(4031, photo=[{"file_id": "car31"}]); check("model name is optional", 4031 in S()["stages"][st47]["reg"] and S()["stages"][st47]["cars"]["4031"]["name"] == "")
+c = tap(4032, f"rg:{st47}")
+check("offers the car from the last stage", f"rgcar:{st47}:last" in btns(c) and "Та же, что в прошлый раз: Silvia S15" in str(c), texts(c))
+c = tap(4032, f"rgcar:{st47}:last"); s47 = S()["stages"][st47]
+check("same car as last time -> registered", 4032 in s47["reg"] and s47["cars"]["4032"]["name"] == "Silvia S15" and "Ты записан" in texts(c), texts(c))
+bot.load_state(); bot.S["stages"][st47]["reg"].append(4033); bot.save_state()  # записан без фото (например, капитаном клуба)
+check("checklist shows who has no car photo", "Фото машин: 3 из 4 — нет у: Res4033" in bot.readiness(S()["stages"][st47]), bot.readiness(S()["stages"][st47]))
+c = tap(2, f"sm:{st47}"); check("organizer can ask for missing car photos", f"sa:{st47}:carask" in btns(c))
+c = tap(2, f"sa:{st47}:carask"); check("pilot without a car photo is asked", any("Организатор просит" in (p.get("text") or "") for p in to(c, 4033)))
+c = dm(4033, photo=[{"file_id": "car33"}], caption="Supra"); s47 = S()["stages"][st47]
+check("car photo after sign-up just saved", s47["reg"].count(4033) == 1 and s47["cars"]["4033"]["name"] == "Supra" and "сохранена" in texts(c))
+check("checklist: all car photos in", "✅ Фото машин: 4 из 4" in bot.readiness(S()["stages"][st47]))
+c = tap(4030, "m:stages"); check("pilot sees the stage car in stages", f"rgcar:{st47}:new" in btns(c) and "BMW E36" in str(c))
+tap(2, f"sa:{st47}:close"); tap(2, f"sa:{st47}:br"); s47 = S()["stages"][st47]
+m47 = next(m for m in s47["matches"] if m["open"] and not m["done"] and 4030 in (m["pa"], m["pb"]))
+sd47 = "a" if m47["pa"] == 4030 else "b"
+c = dm(4030, video={"file_id": "cv47a", "file_unique_id": "CV47A"})
+check("uploader sees both cars before marking who leads", any(m_ == "sendMediaGroup" and [x["type"] for x in q["media"]] == ["photo", "photo"]
+                                                              for m_, q in c) and "Сверься с машинами" in texts(c) and "· BMW E36" in str(c), texts(c))
+tap(4030, f"up:lead:{sd47}"); c = dm(4030, video={"file_id": "cv47b", "file_unique_id": "CV47B"})
+check("upload summary shows the cars", "· BMW E36" in texts(c), texts(c))
+c = tap(4030, "up:send")
+check("judges get the car photos and the cars in captions and buttons",
+      any(m_ == "sendMediaGroup" and q.get("chat_id") == 11 and q["media"][0]["type"] == "photo" for m_, q in c)
+      and any(m_ == "sendMediaGroup" and q.get("chat_id") == 11 and q["media"][0]["type"] == "video" and "BMW E36" in str(q["media"]) for m_, q in c)
+      and "· BMW E36" in str([q.get("reply_markup") for m_, q in c if q.get("chat_id") == 11]), texts(c))
+check("judges are told what to do if the labels do not match the cars",
+      any("Сверь машины в видео с фото выше" in (q.get("text") or "") for m_, q in c if q.get("chat_id") == 11), texts(c))
+tap(11, f"jv:{st47}:{m47['id']}:0:a"); tap(12, f"jv:{st47}:{m47['id']}:0:a")
+c = dm(150, f"/start w_{st47}_{m47['id']}")
+check("pair videos start with the cars", any(m_ == "sendMediaGroup" and q["media"][0]["type"] == "photo" for m_, q in c), texts(c))
+tap(4030, f"rgcar:{st47}:new"); c = dm(4030, photo=[{"file_id": "car30b"}], caption="BMW E46"); s47 = S()["stages"][st47]
+check("pilot can change the stage car", s47["cars"]["4030"]["name"] == "BMW E46" and s47["reg"].count(4030) == 1 and "сохранена" in texts(c))
+# ---------- просьба о фото машины не перебивает то, что пилот сейчас вводит ----------
+bot.load_state(); bot.S["stages"][st47]["cars"].pop("4031"); bot.user(4031)["aw"] = "qscore:777"; bot.save_state()
+c = tap(2, f"sa:{st47}:carask")
+check("organizer's reminder does not interrupt what the pilot is typing", S()["users"]["4031"]["aw"] == "qscore:777"
+      and any(f"rgcar:{st47}:new" in str(p.get("reply_markup")) and "Нажми «📷 Прислать фото»" in (p.get("text") or "") for p in to(c, 4031)), texts(c))
+tap(4031, f"rgcar:{st47}:new"); dm(4031, photo=[{"file_id": "car31b"}], caption="Chaser")
+check("car photo by the button after that", S()["stages"][st47]["cars"]["4031"]["ph"] == "car31b")
+bot.load_state(); s47_ = bot.S["stages"][st47]; s47_["cars"].pop("4032"); s47_["cars"].pop("4033")
+calls.clear(); bot.ask_cars(s47_, [4030, 4032, 4033], "👥 Капитан клуба записал тебя на этап.\n", me=4032)
+for x_ in (4032, 4033):
+    bot.user(x_).pop("aw", None)
+bot.save_state()
+check("club sign-up: members asked for the car; the captain without «captain signed you up»",
+      not any(q.get("chat_id") == 4030 for m_, q in calls)
+      and any(q.get("chat_id") == 4033 and "Капитан клуба записал тебя" in (q.get("text") or "") for m_, q in calls)
+      and any(q.get("chat_id") == 4032 and "на какой машине поедешь" in (q.get("text") or "") and "Капитан" not in (q.get("text") or "")
+              for m_, q in calls), calls[-3:])
 check("every keyboard is valid for Telegram", not BAD_KB, BAD_KB[:5])
 print("\n".join(checks))
 failed = sum(x.startswith("FAIL") for x in checks)
